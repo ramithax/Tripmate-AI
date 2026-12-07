@@ -35,3 +35,40 @@ def get_database_url():
         database_url = f"{database_url}{separator}sslmode=require"
 
     return database_url
+
+
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+if not GROQ_API_KEY:
+    raise ValueError("GROQ_API_KEY is missing")
+
+
+##LLM
+
+llm = ChatGroq(
+    model = "llama-3.3-70b-versatile",
+    api_key = GROQ_API_KEY
+)
+
+
+#### STATE
+
+class TravelState(TypedDict):
+    messages : Annotated[list[AnyMessage],operator.add]
+    user_query : str
+    flight_results : str
+    hotel_results : str
+    itinerary : str
+    llm_calls : int
+
+
+def flight_agent(state: TravelState):
+    query = state["user_query"]
+    flight_data = search_flights(query)
+
+    return{
+        "flight_results" : flight_data,
+        "messages" : [
+            AIMessage(content="Flight results fetched")
+        ],
+        "llm_calls" : state.get("llm_calls",0)+1
+    }
