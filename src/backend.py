@@ -72,3 +72,101 @@ def flight_agent(state: TravelState):
         ],
         "llm_calls" : state.get("llm_calls",0)+1
     }
+
+
+def tavily_search(query):
+    response = client.search(
+        query = query,
+        max_results = 5
+    )
+
+    results = []
+
+    for i,r in enumerate(response["results",1]):
+        title = r.get("title","Unknown")
+        url = r.get("url","")
+        snippet = r.get("content","").strip()
+        #keep only the first 300 char
+        if len(snippet) > 300:
+            snippet = snippet[:300].rsplit(" ",1)[0]+"..."
+
+            results.append(f"{i}. **{title}\n {url}\n {snippet}    " )
+    return "\n\n".join(results)
+    
+
+
+# Itinerary Agent
+
+def itinerary_agent(state: TravelState):
+    prompt = f"""
+Create a complete travel itinerary.
+
+User Query:
+{state['user_query']}
+
+Flight Results:
+{state['flight_results']}
+
+Hotel Results:
+{state['hotel_results']}
+
+Make the itinerary practical, budget-aware, and easy to follow.
+"""
+
+    response = llm.invoke([
+        SystemMessage(content="You are an expert travel planner."),
+        HumanMessage(content=prompt)
+    ])
+
+    return {
+        "itinerary": response.content,
+        "messages": [response],
+        "llm_calls": state.get("llm_calls", 0) + 1
+    }
+
+
+# Final Response Agent
+
+def final_agent(state: TravelState):
+    final_prompt = f"""
+Generate the final travel response for the user.
+
+User Request:
+{state['user_query']}
+
+Flights:
+{state['flight_results']}
+
+Hotels:
+{state['hotel_results']}
+
+Itinerary:
+{state['itinerary']}
+
+Format the final answer beautifully using these sections:
+
+1. Trip Summary
+2. Flight Information
+3. Hotel Suggestions
+4. Day-by-Day Itinerary
+5. Estimated Budget
+6. Final Recommendations
+
+Important:
+- Be clear and practical.
+- Mention that live flight API may not provide ticket prices if pricing is unavailable.
+- Keep the response useful for real travel planning.
+"""
+
+    response = llm.invoke([
+        SystemMessage(content="You are a professional AI travel booking assistant."),
+        HumanMessage(content=final_prompt)
+    ])
+
+    return {
+        "messages": [response],
+        "llm_calls": state.get("llm_calls", 0) + 1
+    }
+
+
+    ### Buld graph
