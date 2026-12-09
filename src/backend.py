@@ -126,20 +126,26 @@ Flight Results:
 Hotel Results:
 {state['hotel_results']}
 
-Make the itinerary practical, budget-aware, and easy to follow.
+Make the itinerary concise, scannable, and easy to follow without overwhelming detail.
 
 Include:
-- Day-by-day activities
-- Sightseeing locations
-- Recommended hotels and areas
-- Transportation suggestions
-- Estimated daily expenses
-- Food recommendations
+- Short Day-by-day highlights (use "Day 1:", "Day 2:", ... with 3–4 brief bullets per day covering top sights, area, and food)
+- 3 top recommended hotels/areas (1 line each)
+- Key local transport tip
+- Estimated daily expense range in Sri Lankan Rupees (LKR)
+
+Formatting & Currency rules:
+- Keep every section brief and human-friendly. Never use HTML tags like <br>.
+- Present ALL estimated costs, daily expenses, and budget breakdowns in Sri Lankan Rupees (LKR), formatted like "LKR 25,000" or "LKR 15,000 – LKR 25,000".
+- If Flight Results or Hotel Results mention prices in another currency (such as USD, EUR, GBP, AED, AUD, JPY, SGD, or INR), convert those figures to approximate LKR estimates and note that they are approximate.
 """
 
     response = llm.invoke([
         SystemMessage(
-            content="You are an expert travel planner."
+            content=(
+                "You are a concise, expert travel planner. Keep itineraries short, clear, "
+                "and scannable, and present all cost estimates in Sri Lankan Rupees (LKR)."
+            )
         ),
         HumanMessage(content=prompt)
     ])
@@ -170,26 +176,31 @@ Hotels:
 Itinerary:
 {state['itinerary']}
 
-Format the final answer beautifully using these sections:
+Format the final answer cleanly and concisely using these sections:
 
-1. Trip Summary
-2. Flight Information
-3. Hotel Suggestions
-4. Day-by-Day Itinerary
-5. Estimated Budget
-6. Final Recommendations
+1. Trip Summary (2–3 sentences)
+2. Flight Information (brief route summary + up to 3 example flights; do not list every flight)
+3. Hotel Suggestions (3 concise picks with area and estimated nightly LKR range)
+4. Day-by-Day Itinerary (use "Day 1: ...", "Day 2: ..." subheadings with 3 short bullets per day and an estimated daily spend in LKR — do NOT put multi-line itineraries inside a Markdown table)
+5. Estimated Budget (4–5 short lines for stays, food/transport, activities, and total in LKR)
+6. Final Recommendations (3 brief practical tips)
 
 Important:
-- Be clear and practical.
-- Mention that live flight API may not provide ticket prices if pricing is unavailable.
-- Do not invent flight prices or hotel prices.
-- Distinguish estimated costs from confirmed prices.
-- Keep the response useful for real travel planning.
+- Keep the entire response concise, scannable, and easy to read — avoid walls of text or overly granular time-by-time clutter.
+- Never use HTML tags such as <br>.
+- Present ALL budgets, daily expenses, and estimated costs in Sri Lankan Rupees (LKR) (e.g., LKR 18,000 – LKR 30,000). Do not output final budget totals in USD or other foreign currencies.
+- If any source snippet mentions another currency (e.g., USD, AED, EUR, GBP, AUD, JPY, SGD, INR), convert it to an approximate LKR amount and clearly mark it as an estimate.
+- Mention briefly that the live flight API does not provide ticket prices if pricing is unavailable.
+- Do not invent confirmed flight prices or hotel prices; distinguish estimated LKR costs from confirmed prices.
 """
 
     response = llm.invoke([
         SystemMessage(
-            content="You are a professional AI travel planning assistant."
+            content=(
+                "You are a concise, professional AI travel planning assistant. "
+                "Keep plans clean, brief, and scannable, never use HTML tags like <br>, "
+                "and report all budgets and cost estimates in Sri Lankan Rupees (LKR)."
+            )
         ),
         HumanMessage(content=final_prompt)
     ])

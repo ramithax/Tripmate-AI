@@ -1,0 +1,94 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+:root {
+  --background: hsl(210 14% 94%);
+  --foreground: hsl(210 18% 13%);
+  --card: hsl(0 0% 100%);
+  --card-foreground: hsl(210 18% 13%);
+  --popover: hsl(0 0% 100%);
+  --popover-foreground: hsl(210 18% 13%);
+  --primary: hsl(210 18% 13%);
+  --primary-foreground: hsl(0 0% 100%);
+  --secondary: hsl(210 12% 90%);
+  --secondary-foreground: hsl(210 18% 13%);
+  --muted: hsl(210 12% 91%);
+  --muted-foreground: hsl(210 10% 42%);
+  --accent: hsl(210 14% 89%);
+  --accent-foreground: hsl(210 18% 13%);
+  --destructive: hsl(0 84% 60%);
+  --destructive-foreground: hsl(0 0% 100%);
+  --border: hsl(210 14% 84%);
+  --input: hsl(210 14% 84%);
+  --ring: hsl(210 18% 25%);
+  --chart-1: hsl(210 55% 45%);
+  --chart-2: hsl(180 45% 42%);
+  --chart-3: hsl(220 35% 32%);
+  --chart-4: hsl(40 70% 56%);
+  --chart-5: hsl(15 70% 56%);
+  --sidebar: hsl(210 14% 96%);
+  --sidebar-foreground: hsl(210 18% 13%);
+  --sidebar-primary: hsl(210 18% 13%);
+  --sidebar-primary-foreground: hsl(0 0% 100%);
+  --sidebar-accent: hsl(210 12% 90%);
+  --sidebar-accent-foreground: hsl(210 18% 13%);
+  --sidebar-border: hsl(210 14% 86%);
+  --sidebar-ring: hsl(210 18% 25%);
+}
+
+.dark {
+  --background: hsl(210 18% 10%);
+  --foreground: hsl(210 14% 94%);
+  --card: hsl(210 18% 13%);
+  --card-foreground: hsl(210 14% 94%);
+  --popover: hsl(210 18% 13%);
+  --popover-foreground: hsl(210 14% 94%);
+  --primary: hsl(210 14% 94%);
+  --primary-foreground: hsl(210 18% 10%);
+  --secondary: hsl(210 14% 18%);
+  --secondary-foreground: hsl(210 14% 94%);
+  --muted: hsl(210 14% 18%);
+  --muted-foreground: hsl(210 10% 65%);
+  --accent: hsl(210 14% 20%);
+  --accent-foreground: hsl(210 14% 94%);
+  --destructive: hsl(0 62% 45%);
+  --destructive-foreground: hsl(0 0% 100%);
+  --border: hsl(210 14% 22%);
+  --input: hsl(210 14% 22%);
+  --ring: hsl(210 14% 72%);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+}
