@@ -10,22 +10,30 @@ const NAV_LINKS = [
 ] as const;
 
 export function Navbar() {
-  const [lightSurface, setLightSurface] = useState(false);
+  const [heroBright, setHeroBright] = useState(false);
+  const [scrolledPastHero, setScrolledPastHero] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const lightSurface = heroBright || scrolledPastHero;
 
   useEffect(() => {
     const update = () => {
-      // Transition from dark cabin intro to light glass once scrolling into sky/content.
       const threshold = window.innerHeight * 0.72;
-      setLightSurface(window.scrollY >= threshold);
+      setScrolledPastHero(window.scrollY >= threshold);
+    };
+
+    const onHeroSurface = (e: Event) => {
+      const bright = Boolean((e as CustomEvent<{ bright?: boolean }>).detail?.bright);
+      setHeroBright(bright);
     };
 
     update();
     window.addEventListener("scroll", update, { passive: true });
     window.addEventListener("resize", update);
+    window.addEventListener("tripmate:hero-surface", onHeroSurface);
     return () => {
       window.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
+      window.removeEventListener("tripmate:hero-surface", onHeroSurface);
     };
   }, []);
 

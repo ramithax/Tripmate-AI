@@ -15,9 +15,7 @@ function easeInOutCubic(t: number) {
 }
 
 /**
- * Smoothly scrolls to a target Y coordinate over a duration scaled to distance.
- * Long jumps across the hero glide slowly enough for the scroll-driven film
- * and titles to play through naturally; stops immediately on user input.
+ * Smoothly scrolls to a target Y coordinate; stops immediately on user input.
  */
 export function smoothScrollTo(targetY: number) {
   stopActiveScroll();
@@ -32,10 +30,7 @@ export function smoothScrollTo(targetY: number) {
     return;
   }
 
-  const crossingHero = Math.abs(delta) > window.innerHeight * 1.15;
-  const duration = crossingHero
-    ? Math.min(4400, Math.max(2200, Math.abs(delta) * 1.45))
-    : Math.min(950, Math.max(450, Math.abs(delta) * 0.65));
+  const duration = Math.min(900, Math.max(380, Math.abs(delta) * 0.45));
 
   const onUserInterrupt = () => stopActiveScroll();
   const onKeyInterrupt = (e: KeyboardEvent) => {

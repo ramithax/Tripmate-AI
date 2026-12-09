@@ -402,7 +402,6 @@ function App() {
             <div className="mb-10 flex flex-col gap-5 md:flex-row md:items-end md:justify-between">
               <div>
                 <h2 className="text-3xl font-semibold tracking-tight text-slate-900 md:text-5xl">
-                  Your multi-agent{' '}
                   <span
                     className="font-normal italic text-sky-700"
                     style={{ fontFamily: '"Instrument Serif", Georgia, serif', fontSize: '1.08em' }}
