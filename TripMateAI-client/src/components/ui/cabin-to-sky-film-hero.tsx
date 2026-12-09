@@ -106,6 +106,12 @@ function put(el: HTMLElement | SVGElement, prop: string, value: string) {
   el.style.setProperty(prop, value);
 }
 
+/* Time-based smoothing: the same feel at 60 Hz and 120 Hz. */
+function follow(current: number, target: number, dt: number, tau: number) {
+  const next = current + (target - current) * (1 - Math.exp(-dt / tau));
+  return Math.abs(target - next) < 2e-5 ? target : next;
+}
+
 /* Static film grain: generated once, one texel per device pixel, never
    animated. Plain alpha (no blend mode), so the compositor only stacks it
    over the video layer and nothing is repainted per frame. */
@@ -278,7 +284,21 @@ const LAST_FRAME = 365;
 
 const HOLD_TIME = (LAST_FRAME + 0.5) / FPS; // 15.229 s
 
-/* Time beats in video seconds (0..HOLD_TIME). `in` is entrance, `out` is exit. */
+/* Controlled scroll progress (0..1) → source seconds (monotone cubic). */
+const DRIVE: ReadonlyArray<readonly [number, number]> = [
+  [0.0, 0.0],    // cold open, cabin
+  [0.10, 2.0],   // cabin drift
+  [0.25, 4.9],   // window approach
+  [0.36, 7.1],   // passing through glass
+  [0.45, 8.7],   // cloud whiteout
+  [0.57, 10.9],  // wing & engine emerge
+  [0.67, 12.2],  // pull-back starts
+  [0.82, 14.2],  // wide sky opens
+  [0.92, 15.05], // settling
+  [1.0, HOLD_TIME],
+];
+
+/* Beats in controlled progress (0..1). */
 type BeatId = "cold" | "inside" | "final" | "brand";
 
 type Beat = {
@@ -289,32 +309,32 @@ type Beat = {
 };
 
 const BEATS: Record<BeatId, Beat> = {
-  // Enters immediately on load (clock-based); exits as the cabin drifts forward.
-  cold: { in: [-1, 0], out: [2.0, 3.3] },
-  // Appears briefly during the cabin window approach, then fades before the glass.
-  inside: { in: [3.4, 4.3], out: [4.8, 5.7] },
+  // Enters immediately on load (clock-based); exits smoothly once scrolling begins.
+  cold: { in: [-1, 0], out: [0.04, 0.14] },
+  // Appears briefly during the cabin drift, then fades out before the window.
+  inside: { in: [0.15, 0.22], out: [0.26, 0.34] },
   // Fallback still-frame beat only (reduced motion).
-  final: { in: [11.5, 13.5] },
+  final: { in: [0.64, 0.85] },
   // Big TripMateAI reveal rising smoothly in sync with the plane's wide pull-back.
-  brand: { in: [11.6, 14.8], rise: true },
+  brand: { in: [0.64, 0.94], rise: true },
 };
 
-/* Word and letter stagger inside a line, in seconds. */
-const WORD_STAGGER = 0.08;
+/* Word and letter stagger inside a line, in progress units. */
+const WORD_STAGGER = 0.0055;
 
-const CHAR_STAGGER = 0.02;
+const CHAR_STAGGER = 0.0011;
 
 /* Rising depth (fraction of the film's height) and subtle zoom-out scale for
    the behind-plane reveal so it settles in one continuous motion. */
 const RISE = { depth: 0.11, scale: 0.055 };
 
-/* Delay between lines of one block, in seconds. */
-const STAGGER = 0.14;
+/* Delay between lines of one block, in progress units. */
+const STAGGER = 0.0085;
 
 /* The final frame keeps easing back gently as it settles into HOLD_TIME. */
 const SETTLE_SCALE = 0.018;
 
-const SETTLE_RANGE: readonly [number, number] = [12.2, HOLD_TIME];
+const SETTLE_RANGE: readonly [number, number] = [0.74, 1.0];
 
 /* Narrow (portrait) screens see about a quarter of the frame's width, so
    the crop follows the action: the window first, then the aircraft. Source
@@ -400,6 +420,8 @@ function linearCurve(points: ReadonlyArray<readonly [number, number]>) {
     return points[points.length - 1][1];
   };
 }
+
+const driveTime = monotoneCurve(DRIVE, true);
 
 const focusX = monotoneCurve(FOCUS_X);
 
@@ -750,6 +772,14 @@ function usePortrait(): boolean {
 
 const BRIGHT_FROM = 5.3;
 
+/* Controlled scroll tuning: caps per-gesture delta so rapid flicks animate smoothly
+   without forcing keyframe decoder stalls. */
+const SCROLL_RUNWAY = 2600;
+const MAX_FWD_STEP = 140;
+const MAX_BACK_STEP = 90;
+const TAU_FWD = 0.095;
+const TAU_BACK = 0.115;
+
 type Word = { el: HTMLElement; k: number; n: number; char: boolean; t0: number; dur: number };
 
 type Line = { el: HTMLElement; j: number; delay: number; rise: boolean; words: Word[] };
@@ -759,10 +789,12 @@ function CharterFilm() {
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const grainRef = useRef<HTMLDivElement>(null);
+  const progressRef = useRef<HTMLDivElement>(null);
   const cueRef = useRef<HTMLButtonElement>(null);
   const soundBtnRef = useRef<HTMLButtonElement>(null);
   const soundRef = useRef<AirSound | null>(null);
   const timeRef = useRef(0);
+  const completeHeroRef = useRef<(() => void) | null>(null);
   const [soundOn, setSoundOn] = useState(false);
   const portrait = usePortrait();
   const [fallbackSrc, setFallbackSrc] = useState<string | null>(null);
@@ -775,21 +807,19 @@ function CharterFilm() {
     const stage = stageRef.current;
     const v = videoRef.current;
     const grain = grainRef.current;
+    const progressEl = progressRef.current;
     const cue = cueRef.current;
     const soundBtn = soundBtnRef.current;
-    if (!run || !stage || !v || !grain || !cue || !soundBtn) return;
+    if (!run || !stage || !v || !grain || !progressEl || !cue || !soundBtn) return;
 
     const dpr = Math.min(3, window.devicePixelRatio || 1);
     grain.style.backgroundImage = `url(${grainTile(128)})`;
     grain.style.backgroundSize = `${128 / dpr}px ${128 / dpr}px`;
 
-    const PLAYBACK_SPEED = 3;
-
     v.muted = true;
     v.defaultMuted = true;
     v.loop = false;
-    v.defaultPlaybackRate = PLAYBACK_SPEED;
-    v.playbackRate = PLAYBACK_SPEED;
+    v.playbackRate = 1;
     v.setAttribute("muted", "");
     v.setAttribute("playsinline", "");
     v.setAttribute("webkit-playsinline", "");
@@ -820,9 +850,16 @@ function CharterFilm() {
     const brandBeat = beats.find((b) => b.id === "brand");
     const sil: number[] = [];
 
+    const initialPastHero = window.scrollY > 40;
     let disposed = false;
-    let finished = false;
-    let lastBright = false;
+    let target = initialPastHero ? 1 : 0;
+    let cur = target;
+    let requested = -1;
+    let allowPlay = false;
+    let playPending = false;
+    let playBlocked = false;
+    let woken = false;
+    let lastBright = initialPastHero;
     const introStart = performance.now();
     let brandBox = brandBeat
       ? { x: brandBeat.el.offsetLeft, y: brandBeat.el.offsetTop, w: brandBeat.el.offsetWidth }
@@ -831,23 +868,38 @@ function CharterFilm() {
     let lastBoxH = -1;
     let filmActive = false;
 
-    const startPlayback = () => {
-      if (finished || disposed) return;
-      if (v.playbackRate !== PLAYBACK_SPEED) v.playbackRate = PLAYBACK_SPEED;
+    const wakeVideo = () => {
+      playBlocked = false;
+      if (woken || disposed) return;
       const attempt = v.play();
       if (!attempt) return;
       attempt
         .then(() => {
-          if (disposed || finished) {
-            v.pause();
-            return;
-          }
-          if (v.playbackRate !== PLAYBACK_SPEED) v.playbackRate = PLAYBACK_SPEED;
+          if (!allowPlay) v.pause();
+          if (disposed) return;
+          woken = true;
+          requested = -1;
           wake();
         })
         .catch(() => {
-          // Wait for user interaction if autoplay is restricted by the browser.
+          playBlocked = true;
+          if (!allowPlay) v.pause();
         });
+    };
+    const onPlaying = () => {
+      if (!allowPlay) v.pause();
+    };
+
+    completeHeroRef.current = () => {
+      target = 1;
+      cur = 1;
+      allowPlay = false;
+      if (!v.paused) v.pause();
+      if (v.readyState >= 1) {
+        v.currentTime = HOLD_TIME;
+        requested = LAST_FRAME;
+      }
+      wake();
     };
 
     const read = () => {
@@ -862,20 +914,58 @@ function CharterFilm() {
       }
     };
 
-    const write = (now: number) => {
+    const write = (now: number, dt: number) => {
       const g = geometry.current;
-      const rawTime = v.currentTime || 0;
+      const prevCur = cur;
+      const rewinding = target < cur - 0.0004;
+      cur = follow(cur, target, dt, rewinding ? TAU_BACK : TAU_FWD);
+      const p = cur;
+      const t = driveTime(p);
+      timeRef.current = t;
 
-      if (!finished && (rawTime >= HOLD_TIME || v.ended)) {
-        finished = true;
+      // Hybrid forward playback + instant all-intra frame seek driven by controlled target
+      const idx = Math.min(LAST_FRAME, Math.max(0, Math.floor(t * FPS)));
+      const diff = t - v.currentTime;
+      const movingBackward = rewinding || cur < prevCur - 0.0002 || diff < -0.045;
+
+      if (t >= HOLD_TIME - 0.02 && v.currentTime >= HOLD_TIME - 0.02 && !movingBackward) {
+        allowPlay = false;
         if (!v.paused) v.pause();
-        if (v.ended && v.readyState >= 1) {
-          v.currentTime = HOLD_TIME;
+      } else if (
+        !movingBackward &&
+        woken &&
+        !playBlocked &&
+        v.readyState >= 2 &&
+        diff > 0.018 &&
+        diff <= 2.4
+      ) {
+        allowPlay = true;
+        const rate = clamp(diff / 0.14, 0.35, 3.5);
+        if (Math.abs(v.playbackRate - rate) > 0.06) v.playbackRate = rate;
+        if (v.paused && !v.seeking && !playPending) {
+          playPending = true;
+          v.play()
+            .then(() => {
+              playPending = false;
+            })
+            .catch(() => {
+              playPending = false;
+              playBlocked = true;
+              allowPlay = false;
+            });
+        }
+        requested = idx;
+      } else if (!movingBackward && diff >= -0.10 && diff <= 0.018) {
+        allowPlay = false;
+        if (!v.paused) v.pause();
+      } else {
+        allowPlay = false;
+        if (!v.paused) v.pause();
+        if (v.readyState >= 1 && !v.seeking && idx !== requested) {
+          v.currentTime = (idx + 0.5) / FPS;
+          requested = idx;
         }
       }
-
-      const t = finished ? HOLD_TIME : clamp(rawTime, 0, HOLD_TIME);
-      timeRef.current = t;
 
       const bright = t >= BRIGHT_FROM;
       if (bright !== lastBright) {
@@ -887,7 +977,7 @@ function CharterFilm() {
       const followCrop = clamp((1.3 - aspect) / 0.45);
       const room = (g.fw - g.w) / 2;
       const pan = followCrop * clamp((0.5 - focusX(t)) * g.fw, -room, room);
-      const settle = smooth(clamp((t - SETTLE_RANGE[0]) / (SETTLE_RANGE[1] - SETTLE_RANGE[0])));
+      const settle = smooth(clamp((p - SETTLE_RANGE[0]) / (SETTLE_RANGE[1] - SETTLE_RANGE[0])));
       const scale = 1 + SETTLE_SCALE * (1 - settle);
 
       let effG = g;
@@ -923,7 +1013,7 @@ function CharterFilm() {
         for (const line of b.lines) {
           if (line.rise && beat.rise) {
             const [a, z] = beat.in;
-            const raw = clamp((t - a) / (z - a));
+            const raw = clamp((p - a) / (z - a));
             const e = smooth(raw);
             const op = smooth(clamp(raw / 0.78));
             visible = Math.max(visible, op);
@@ -945,14 +1035,14 @@ function CharterFilm() {
               const [a, z] = beat.in;
               const lineStart = line.delay * STAGGER;
               const step = w.char ? CHAR_STAGGER : WORD_STAGGER;
-              e = easeOutQuart(clamp((t - a - lineStart - w.k * step) / (z - a)));
+              e = easeOutQuart(clamp((p - a - lineStart - w.k * step) / (z - a)));
             }
             visible = Math.max(visible, e);
             cine(w, e);
           }
         }
         const x = beat.out
-          ? smooth(clamp((t - beat.out[0]) / (beat.out[1] - beat.out[0])))
+          ? smooth(clamp((p - beat.out[0]) / (beat.out[1] - beat.out[0])))
           : 0;
         const op = 1 - x;
         put(b.el, "opacity", op.toFixed(3));
@@ -970,19 +1060,33 @@ function CharterFilm() {
           put(b.el, "clip-path", visible > 0.003 ? behindAircraft(t, effG, effPan, scale) : "none");
         }
       }
+
       const cueIn = easeOut(clamp((since - 1400) / 900));
       if (cueIn < 1) introLeft = true;
-      put(cue, "opacity", (cueIn * 0.85).toFixed(3));
+      const cueFadeMid = 1 - smooth(clamp((p - 0.03) / 0.08));
+      const cueFadeEnd = smooth(clamp((p - 0.90) / 0.08));
+      const cueOp = Math.max(cueIn * cueFadeMid, cueFadeEnd) * 0.85;
+      put(cue, "opacity", cueOp.toFixed(3));
       put(cue, "color", bright ? "var(--air-ink)" : "var(--air-type)");
-      put(cue, "pointer-events", cueIn > 0.2 ? "auto" : "none");
+      put(cue, "pointer-events", cueOp > 0.15 ? "auto" : "none");
       put(soundBtn, "color", bright ? "var(--air-ink)" : "var(--air-type)");
       put(soundBtn, "opacity", "1");
       put(soundBtn, "visibility", "visible");
 
+      const barOp = p > 0.004 && p < 0.996 ? 1 : 0;
+      put(progressEl, "transform", `scaleX(${p.toFixed(4)})`);
+      put(progressEl, "opacity", String(barOp));
+      put(
+        progressEl,
+        "background-color",
+        bright ? "rgb(28 34 40 / 0.28)" : "rgb(255 255 255 / 0.45)",
+      );
+
       soundRef.current?.update(t);
       soundRef.current?.setAudible(filmActive && !document.hidden);
 
-      return (!finished && !v.paused) || introLeft;
+      const waitingOnSeek = v.readyState >= 1 && idx !== requested && !v.seeking && !allowPlay;
+      return cur !== target || waitingOnSeek || introLeft || !v.paused;
     };
 
     const behindAircraft = (
@@ -1014,7 +1118,6 @@ function CharterFilm() {
       write,
       onActive: (on) => {
         filmActive = on;
-        if (on && !finished) startPlayback();
         if (!on) soundRef.current?.setAudible(false);
       },
     });
@@ -1023,15 +1126,83 @@ function CharterFilm() {
       else wake();
     };
 
-    const onCanPlay = () => {
-      if (!finished) startPlayback();
+    const advanceControlled = (rawDelta: number): boolean => {
+      const forwardLocked = rawDelta > 0 && (target < 1 || cur < 0.992);
+      const backwardLocked = rawDelta < 0 && (target > 0 || cur > 0.004);
+      if (!forwardLocked && !backwardLocked) return false;
+      wakeVideo();
+      const clampedDelta = clamp(rawDelta, -MAX_BACK_STEP, MAX_FWD_STEP);
+      target = clamp(target + clampedDelta / SCROLL_RUNWAY);
       wake();
+      return true;
     };
-    const onPlaying = () => wake();
-    const onEnded = () => {
-      finished = true;
-      v.pause();
-      if (v.readyState >= 1) v.currentTime = HOLD_TIME;
+
+    const onWheel = (e: WheelEvent) => {
+      if (window.scrollY > 4) return;
+      let dy = e.deltaY;
+      if (e.deltaMode === 1) dy *= 32;
+      else if (e.deltaMode === 2) dy *= window.innerHeight * 0.8;
+      if (Math.abs(dy) < 0.5 || Math.abs(e.deltaX) > Math.abs(dy) * 1.5) return;
+      if (advanceControlled(dy)) {
+        e.preventDefault();
+      }
+    };
+
+    let touchLastY = 0;
+    let touchTracking = false;
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 1) {
+        touchLastY = e.touches[0].clientY;
+        touchTracking = true;
+      } else {
+        touchTracking = false;
+      }
+    };
+    const onTouchMove = (e: TouchEvent) => {
+      if (!touchTracking || e.touches.length !== 1 || window.scrollY > 4) return;
+      const y = e.touches[0].clientY;
+      const dy = (touchLastY - y) * 1.35;
+      touchLastY = y;
+      if (Math.abs(dy) < 0.5) return;
+      if (advanceControlled(dy)) {
+        e.preventDefault();
+      }
+    };
+    const onTouchEnd = () => {
+      touchTracking = false;
+      wakeVideo();
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (window.scrollY > 4) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (["ArrowDown", "PageDown", " "].includes(e.key) && target < 1) {
+        e.preventDefault();
+        wakeVideo();
+        target = clamp(target + 0.14);
+        wake();
+      } else if (["ArrowUp", "PageUp"].includes(e.key) && target > 0) {
+        e.preventDefault();
+        wakeVideo();
+        target = clamp(target - 0.14);
+        wake();
+      }
+    };
+
+    const onPageScroll = () => {
+      if (window.scrollY > 40 && target < 1) {
+        completeHeroRef.current?.();
+      }
+    };
+
+    const onSeeked = () => wake();
+    const onMeta = () => {
+      requested = -1;
+      if (target >= 1 && v.readyState >= 1) {
+        v.currentTime = HOLD_TIME;
+        requested = LAST_FRAME;
+      }
       wake();
     };
     const onError = () => {
@@ -1042,26 +1213,38 @@ function CharterFilm() {
       }
       console.warn(`Could not load ${v.currentSrc || activeSrc}.`);
     };
-    v.addEventListener("canplay", onCanPlay);
-    v.addEventListener("loadedmetadata", onCanPlay);
+
+    v.addEventListener("seeked", onSeeked);
     v.addEventListener("playing", onPlaying);
-    v.addEventListener("ended", onEnded);
+    v.addEventListener("loadedmetadata", onMeta);
+    v.addEventListener("loadeddata", onMeta);
     v.addEventListener("error", onError);
-    window.addEventListener("touchend", startPlayback, { passive: true });
-    window.addEventListener("pointerup", startPlayback, { passive: true });
+    window.addEventListener("wheel", onWheel, { passive: false });
+    window.addEventListener("touchstart", onTouchStart, { passive: true });
+    window.addEventListener("touchmove", onTouchMove, { passive: false });
+    window.addEventListener("touchend", onTouchEnd, { passive: true });
+    window.addEventListener("pointerup", wakeVideo, { passive: true });
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onPageScroll, { passive: true });
     document.addEventListener("visibilitychange", onVisibility);
-    startPlayback();
+    wakeVideo();
 
     return () => {
       disposed = true;
+      completeHeroRef.current = null;
       removeScene();
-      v.removeEventListener("canplay", onCanPlay);
-      v.removeEventListener("loadedmetadata", onCanPlay);
+      v.removeEventListener("seeked", onSeeked);
       v.removeEventListener("playing", onPlaying);
-      v.removeEventListener("ended", onEnded);
+      v.removeEventListener("loadedmetadata", onMeta);
+      v.removeEventListener("loadeddata", onMeta);
       v.removeEventListener("error", onError);
-      window.removeEventListener("touchend", startPlayback);
-      window.removeEventListener("pointerup", startPlayback);
+      window.removeEventListener("wheel", onWheel);
+      window.removeEventListener("touchstart", onTouchStart);
+      window.removeEventListener("touchmove", onTouchMove);
+      window.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("pointerup", wakeVideo);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onPageScroll);
       document.removeEventListener("visibilitychange", onVisibility);
       soundRef.current?.dispose();
       soundRef.current = null;
@@ -1081,6 +1264,7 @@ function CharterFilm() {
   };
 
   const scrollToContent = () => {
+    completeHeroRef.current?.();
     const run = runRef.current;
     if (!run) return;
     const top = run.getBoundingClientRect().top + window.scrollY + run.offsetHeight;
@@ -1094,7 +1278,6 @@ function CharterFilm() {
           ref={videoRef}
           className="air-film"
           src={activeSrc}
-          autoPlay
           muted
           playsInline
           disablePictureInPicture
@@ -1104,6 +1287,7 @@ function CharterFilm() {
           aria-hidden="true"
         />
         <div className="air-grain" ref={grainRef} aria-hidden="true" />
+        <div className="air-progress" ref={progressRef} aria-hidden="true" />
 
         <div className="air-copy">
           <div className="air-beat air-cold" data-beat="cold">
@@ -1391,6 +1575,21 @@ const CSS = `
   background-repeat: repeat;
   image-rendering: pixelated;
   transform: translateZ(0);
+}
+
+.ctsf .air-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  height: 2px;
+  transform-origin: left center;
+  transform: scaleX(0);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 260ms ease, background-color 500ms ease;
+  will-change: transform, opacity;
 }
 
 .ctsf .air-copy {

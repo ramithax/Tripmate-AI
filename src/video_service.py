@@ -534,11 +534,34 @@ def _build_mobile_focus_expr() -> str:
     return expr
 
 
+def _is_all_intra(file_path: Path) -> bool:
+    """Return True when the first 8 video frames are all keyframes (`-g 1`)."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-read_intervals",
+        "%+#8",
+        "-show_entries",
+        "packet=flags",
+        "-of",
+        "json",
+        str(file_path),
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, check=True)
+        packets = json.loads(proc.stdout or "{}").get("packets", [])
+    except Exception:
+        return False
+    return len(packets) >= 5 and all("K" in str(p.get("flags", "")) for p in packets)
+
+
 def ensure_hero_mobile_video() -> dict[str, Any] | None:
     """
-    Generate a crisp 9:16 portrait cut (hero-mobile.mp4) tracking the horizontal
-    action so mobile phones stream full-detail portrait pixels instead of zooming
-    into ~26% of a 16:9 desktop frame.
+    Generate a crisp all-intra 9:16 portrait cut (hero-mobile.mp4) tracking the
+    horizontal action for instant forward and backward scrubbing on mobile.
     """
     init_video_table()
     if not HERO_SOURCE_CANDIDATE.is_file():
@@ -557,7 +580,9 @@ def ensure_hero_mobile_video() -> dict[str, Any] | None:
             and meta.get("height") == target_h
             and meta.get("video_codec") == "h264"
             and meta.get("pixel_format") == "yuv420p"
+            and int(meta.get("has_b_frames") or 0) == 0
             and meta.get("faststart")
+            and _is_all_intra(path)
         ):
             return record
 
@@ -583,11 +608,13 @@ def ensure_hero_mobile_video() -> dict[str, Any] | None:
         "-preset",
         get_ffmpeg_preset(),
         "-crf",
-        "19",
+        "21",
         "-pix_fmt",
         "yuv420p",
+        "-bf",
+        "0",
         "-g",
-        "12",
+        "1",
     ]
     if orig_meta.get("audio_codec"):
         cmd.extend(["-c:a", "aac", "-b:a", "128k"])
@@ -634,16 +661,19 @@ def ensure_hero_mobile_video() -> dict[str, Any] | None:
 
 def ensure_hero_video() -> dict[str, Any] | None:
     """
-    Register and optimize the local hero video (public/film.mp4) once so it
-    streams via HTTP Byte-Range requests with fast intra-friendly keyframes.
+    Register and optimize the local hero video (public/film.mp4) with all-intra
+    keyframes (`-g 1 -bf 0`) for instant forward and backward scroll scrubbing.
     """
     init_video_table()
     existing = get_video_record_and_path("hero")
     if existing:
         record, path = existing
-        # Verify existing hero file already has B-frames removed for smooth scrubbing
         meta = probe_video(path)
-        if int(meta.get("has_b_frames") or 0) == 0 and meta.get("faststart"):
+        if (
+            int(meta.get("has_b_frames") or 0) == 0
+            and meta.get("faststart")
+            and _is_all_intra(path)
+        ):
             return record
 
     if not HERO_SOURCE_CANDIDATE.is_file():
@@ -654,10 +684,11 @@ def ensure_hero_video() -> dict[str, Any] | None:
     result = optimize_video(
         HERO_SOURCE_CANDIDATE,
         target_path,
-        crf=get_ffmpeg_crf(),
+        crf=24,
         preset=get_ffmpeg_preset(),
-        keyframe_interval=4,
+        keyframe_interval=1,
         disable_b_frames=True,
+        force_reencode=True,
     )
     return save_video_record(
         video_id="hero",
