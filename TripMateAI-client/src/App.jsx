@@ -23,27 +23,6 @@ import { TravelPlanViewer } from '@/components/ui/travel-plan-viewer'
 import { smoothScrollTo } from '@/lib/smooth-scroll'
 import './App.css'
 
-const FEATURES = [
-  {
-    icon: Plane,
-    title: 'Live Flight Discovery',
-    description:
-      'Natural-language route parsing resolves cities, countries, and IATA codes to real-time flight schedules.',
-  },
-  {
-    icon: MapPin,
-    title: 'Curated Stays & Spots',
-    description:
-      'Live web research gathers neighborhood recommendations, boutique hotels, and local dining highlights.',
-  },
-  {
-    icon: Compass,
-    title: 'Day-by-Day Itineraries',
-    description:
-      'Structured multi-day plans balanced around your trip length, departure point, and travel style.',
-  },
-]
-
 const DESTINATIONS = [
   {
     city: 'Dubai',
@@ -112,18 +91,6 @@ const ARCHITECTURE_STEPS = [
   },
 ]
 
-const TECH_STACK = [
-  'React 19',
-  'Vite',
-  'Tailwind CSS v4',
-  'TypeScript',
-  'FastAPI',
-  'LangGraph',
-  'Groq LLM',
-  'PostgreSQL',
-  'AviationStack API',
-  'Tavily Search',
-]
 
 function buildTravelPlanReply(query, meta) {
   const lower = query.toLowerCase()
@@ -539,22 +506,7 @@ function App() {
               </div>
             </div>
 
-            <div className="grid gap-5 md:grid-cols-3">
-              {FEATURES.map(({ icon: FeatureIcon, title, description }) => (
-                <div
-                  key={title}
-                  className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md"
-                >
-                  <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 text-sky-700">
-                    <FeatureIcon className="h-5 w-5" strokeWidth={1.6} />
-                  </div>
-                  <h3 className="mb-2 text-base font-semibold tracking-tight text-slate-900">
-                    {title}
-                  </h3>
-                  <p className="text-sm leading-relaxed text-slate-600">{description}</p>
-                </div>
-              ))}
-            </div>
+
           </div>
         </section>
 
@@ -748,23 +700,6 @@ function App() {
               ))}
             </div>
 
-            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-6">
-              <div className="mb-4 flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-slate-600 uppercase">
-                <Code2 className="h-4 w-4 text-sky-700" strokeWidth={1.75} />
-                Technology Stack Tested
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {TECH_STACK.map((item) => (
-                  <span
-                    key={item}
-                    className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs"
-                    style={{ fontFamily: '"JetBrains Mono", monospace' }}
-                  >
-                    {item}
-                  </span>
-                ))}
-              </div>
-            </div>
           </div>
         </section>
       </main>

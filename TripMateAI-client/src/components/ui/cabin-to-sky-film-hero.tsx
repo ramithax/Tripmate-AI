@@ -710,9 +710,7 @@ function Icon({
   );
 }
 
-const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
-const VIDEO_SRC = `${API_BASE}/api/videos/hero/stream`;
-const FALLBACK_VIDEO_SRC = "/film.mp4";
+const VIDEO_SRC = "/film.mp4";
 
 const BRIGHT_FROM = 5.3;
 
@@ -741,18 +739,16 @@ function CharterFilm() {
     const soundBtn = soundBtnRef.current;
     if (!run || !stage || !v || !cue || !soundBtn) return;
 
+    const PLAYBACK_SPEED = 2.0;
+
     v.muted = true;
     v.defaultMuted = true;
     v.loop = false;
-    v.defaultPlaybackRate = 1;
-    v.playbackRate = 1;
+    v.defaultPlaybackRate = PLAYBACK_SPEED;
+    v.playbackRate = PLAYBACK_SPEED;
     v.setAttribute("muted", "");
     v.setAttribute("playsinline", "");
     v.setAttribute("webkit-playsinline", "");
-
-    // Stream the pre-optimized 60 FPS hero MP4 via HTTP 206 Byte-Range requests
-    // at native playbackRate=1.0; only speed up in JS if falling back to raw /film.mp4.
-    let usedFallback = false;
 
     const beats = [...stage.querySelectorAll<HTMLElement>("[data-beat]")].map((el) => {
       let clock = 0;
@@ -789,7 +785,6 @@ function CharterFilm() {
     let lastBoxH = -1;
     let filmActive = false;
 
-    const getTargetPlaybackRate = () => (usedFallback ? 2.0 : 1.0);
     const getEndAt = () => {
       const dur = Number.isFinite(v.duration) && v.duration > 1 ? v.duration : SOURCE_DURATION;
       return Math.max(0.5, dur * (HOLD_TIME / SOURCE_DURATION));
@@ -797,8 +792,7 @@ function CharterFilm() {
 
     const startPlayback = () => {
       if (finished || disposed) return;
-      const targetRate = getTargetPlaybackRate();
-      if (v.playbackRate !== targetRate) v.playbackRate = targetRate;
+      if (v.playbackRate !== PLAYBACK_SPEED) v.playbackRate = PLAYBACK_SPEED;
       const attempt = v.play();
       if (!attempt) return;
       attempt
@@ -807,7 +801,7 @@ function CharterFilm() {
             v.pause();
             return;
           }
-          if (v.playbackRate !== targetRate) v.playbackRate = targetRate;
+          if (v.playbackRate !== PLAYBACK_SPEED) v.playbackRate = PLAYBACK_SPEED;
           wake();
         })
         .catch(() => {
@@ -978,19 +972,7 @@ function CharterFilm() {
       if (v.readyState >= 1) v.currentTime = getEndAt();
       wake();
     };
-    const onError = () => {
-      if (!usedFallback && v.src && !v.src.endsWith(FALLBACK_VIDEO_SRC)) {
-        usedFallback = true;
-        const savedRatio = (v.currentTime || 0) / getEndAt();
-        v.defaultPlaybackRate = 2.0;
-        v.playbackRate = 2.0;
-        v.src = FALLBACK_VIDEO_SRC;
-        v.load();
-        if (savedRatio > 0) v.currentTime = savedRatio * HOLD_TIME;
-        return;
-      }
-      console.warn(`Could not load ${v.currentSrc || VIDEO_SRC}.`);
-    };
+    const onError = () => console.warn(`Could not load ${v.currentSrc || VIDEO_SRC}.`);
     v.addEventListener("canplay", onCanPlay);
     v.addEventListener("loadedmetadata", onCanPlay);
     v.addEventListener("playing", onPlaying);
@@ -1162,19 +1144,14 @@ function Label({ text }: { text: string }) {
 function CharterStill() {
   const openRef = useRef<HTMLElement>(null);
   const endRef = useRef<HTMLElement>(null);
-  const [stillSrc, setStillSrc] = useState(VIDEO_SRC);
   useFilmVars(openRef);
   useFilmVars(endRef);
-  const fallbackStill = () => {
-    setStillSrc((prev) => (prev === FALLBACK_VIDEO_SRC ? prev : FALLBACK_VIDEO_SRC));
-  };
   return (
     <>
       <section className="air-still" ref={openRef}>
         <video
           className="air-still-img air-still-img--cabin"
-          src={`${stillSrc}#t=0.1`}
-          onError={fallbackStill}
+          src={`${VIDEO_SRC}#t=0.1`}
           muted
           playsInline
           preload="metadata"
@@ -1193,8 +1170,7 @@ function CharterStill() {
       <section className="air-still" ref={endRef}>
         <video
           className="air-still-img air-still-img--wide"
-          src={`${stillSrc}#t=15.22`}
-          onError={fallbackStill}
+          src={`${VIDEO_SRC}#t=15.22`}
           muted
           playsInline
           preload="metadata"
