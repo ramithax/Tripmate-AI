@@ -7,7 +7,9 @@ authors = [
     { name = "Ramitha Manilka", email = "ramitha.manilka20@gmail.com" }
 ]
 requires-python = ">=3.13"
-dependencies = []
+dependencies = [
+    "langchain-openai>=1.8.8",
+]
 
 [project.scripts]
 tripmate-ai = "tripmate_ai:main"

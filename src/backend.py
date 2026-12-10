@@ -3,6 +3,7 @@ import os
 import certifi
 import uuid
 import operator
+import logging
 
 from dotenv import load_dotenv
 from typing import TypedDict, Annotated
@@ -26,6 +27,7 @@ from langchain_core.messages import (
 )
 
 from langchain_groq import ChatGroq
+from langchain_openai import ChatOpenAI
 
 from tools.tavily_tool import tavily_search
 from tools.flight_tool import search_flights
@@ -49,20 +51,69 @@ def get_database_url():
     return database_url
 
 
-# API KEYS
-
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-
-if not GROQ_API_KEY:
-    raise ValueError("GROQ_API_KEY is missing")
-
-
 # LLM
 
-llm = ChatGroq(
-    model="openai/gpt-oss-120b",
-    api_key=GROQ_API_KEY
-)
+logger = logging.getLogger(__name__)
+
+def get_freellmapi():
+    base_url = os.getenv("FREELLMAPI_BASE_URL")
+    api_key = os.getenv("FREELLMAPI_API_KEY")
+
+    if not base_url or not api_key:
+        raise ValueError("FreeLLMAPI configuration is missing")
+
+    return ChatOpenAI(
+        model=os.getenv("FREELLMAPI_MODEL", "auto"),
+        base_url=base_url,
+        api_key=api_key,
+        temperature=0.2,
+        timeout=60,
+        max_retries=0
+    )
+
+
+def get_groq():
+    api_key = os.getenv("GROQ_API_KEY")
+
+    if not api_key:
+        raise ValueError("GROQ_API_KEY is missing")
+
+    return ChatGroq(
+        model="openai/gpt-oss-120b",
+        api_key=api_key,
+        temperature=0.2,
+        max_retries=0
+    )
+
+
+def invoke_with_fallback(messages):
+    providers = [
+        ("FreeLLMAPI", get_freellmapi),
+        ("Groq", get_groq)
+    ]
+
+    errors = []
+
+    for provider_name, provider_factory in providers:
+        try:
+            logger.info("Trying LLM provider: %s", provider_name)
+
+            llm = provider_factory()
+            response = llm.invoke(messages)
+
+            logger.info("LLM response received from: %s", provider_name)
+            return response
+
+        except Exception as error:
+            logger.exception(
+                "%s failed. Trying next provider.",
+                provider_name
+            )
+            errors.append(f"{provider_name}: {error}")
+
+    raise RuntimeError(
+        "All LLM providers failed:\n" + "\n".join(errors)
+    )
 
 
 # TRAVEL STATE
@@ -140,7 +191,7 @@ Formatting & Currency rules:
 - If Flight Results or Hotel Results mention prices in another currency (such as USD, EUR, GBP, AED, AUD, JPY, SGD, or INR), convert those figures to approximate LKR estimates and note that they are approximate.
 """
 
-    response = llm.invoke([
+    response = invoke_with_fallback([
         SystemMessage(
             content=(
                 "You are a concise, expert travel planner. Keep itineraries short, clear, "
@@ -194,7 +245,7 @@ Important:
 - Do not invent confirmed flight prices or hotel prices; distinguish estimated LKR costs from confirmed prices.
 """
 
-    response = llm.invoke([
+    response = invoke_with_fallback([
         SystemMessage(
             content=(
                 "You are a concise, professional AI travel planning assistant. "
