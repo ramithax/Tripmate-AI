@@ -106,25 +106,6 @@ function put(el: HTMLElement | SVGElement, prop: string, value: string) {
   el.style.setProperty(prop, value);
 }
 
-/* Static film grain: generated once, one texel per device pixel, never
-   animated. Plain alpha (no blend mode), so the compositor only stacks it
-   over the video layer and nothing is repainted per frame. */
-function grainTile(size = 128, strength = 9): string {
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = size;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return "";
-  const img = ctx.createImageData(size, size);
-  const d = img.data;
-  for (let i = 0; i < size * size; i++) {
-    const v = Math.random() < 0.5 ? 0 : 255;
-    d[i * 4] = d[i * 4 + 1] = d[i * 4 + 2] = v;
-    d[i * 4 + 3] = Math.random() * strength; // 9: ≤ 3.5 %, ~1.8 % on average
-  }
-  ctx.putImageData(img, 0, 0);
-  return canvas.toDataURL("image/png");
-}
-
 /* Top edge of the aircraft in the film, measured frame by frame from the
    source (scripted edge scan against the sky, 3-column median). Used to
    clip the rising brand reveal so it emerges from behind the fuselage.
@@ -731,22 +712,7 @@ function Icon({
 
 const API_BASE = (import.meta.env.VITE_API_URL as string | undefined) ?? "";
 const VIDEO_SRC = `${API_BASE}/api/videos/hero/stream`;
-const MOBILE_VIDEO_SRC = `${API_BASE}/api/videos/hero-mobile/stream`;
-const MOBILE_QUERY = "(max-aspect-ratio: 4/5)";
 const FALLBACK_VIDEO_SRC = "/film.mp4";
-
-function usePortrait(): boolean {
-  const [portrait, setPortrait] = useState(() =>
-    typeof window !== "undefined" ? window.matchMedia(MOBILE_QUERY).matches : false,
-  );
-  useEffect(() => {
-    const mq = window.matchMedia(MOBILE_QUERY);
-    const onChange = () => setPortrait(mq.matches);
-    mq.addEventListener("change", onChange);
-    return () => mq.removeEventListener("change", onChange);
-  }, []);
-  return portrait;
-}
 
 const BRIGHT_FROM = 5.3;
 
@@ -754,47 +720,39 @@ type Word = { el: HTMLElement; k: number; n: number; char: boolean; t0: number; 
 
 type Line = { el: HTMLElement; j: number; delay: number; rise: boolean; words: Word[] };
 
+const SOURCE_DURATION = 15.291667;
+
 function CharterFilm() {
   const runRef = useRef<HTMLElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
-  const grainRef = useRef<HTMLDivElement>(null);
   const cueRef = useRef<HTMLButtonElement>(null);
   const soundBtnRef = useRef<HTMLButtonElement>(null);
   const soundRef = useRef<AirSound | null>(null);
   const timeRef = useRef(0);
   const [soundOn, setSoundOn] = useState(false);
-  const portrait = usePortrait();
-  const [fallbackSrc, setFallbackSrc] = useState<string | null>(null);
-  const activeSrc = fallbackSrc ?? (portrait ? MOBILE_VIDEO_SRC : VIDEO_SRC);
-  const isMobileCut = activeSrc === MOBILE_VIDEO_SRC;
   const geometry = useFilmVars(stageRef, wake);
 
   useEffect(() => {
     const run = runRef.current;
     const stage = stageRef.current;
     const v = videoRef.current;
-    const grain = grainRef.current;
     const cue = cueRef.current;
     const soundBtn = soundBtnRef.current;
-    if (!run || !stage || !v || !grain || !cue || !soundBtn) return;
-
-    const dpr = Math.min(3, window.devicePixelRatio || 1);
-    grain.style.backgroundImage = `url(${grainTile(128)})`;
-    grain.style.backgroundSize = `${128 / dpr}px ${128 / dpr}px`;
-
-    const PLAYBACK_SPEED = 3;
+    if (!run || !stage || !v || !cue || !soundBtn) return;
 
     v.muted = true;
     v.defaultMuted = true;
     v.loop = false;
-    v.defaultPlaybackRate = PLAYBACK_SPEED;
-    v.playbackRate = PLAYBACK_SPEED;
+    v.defaultPlaybackRate = 1;
+    v.playbackRate = 1;
     v.setAttribute("muted", "");
     v.setAttribute("playsinline", "");
     v.setAttribute("webkit-playsinline", "");
 
-    let usingMobileCut = isMobileCut;
+    // Stream the pre-optimized 60 FPS hero MP4 via HTTP 206 Byte-Range requests
+    // at native playbackRate=1.0; only speed up in JS if falling back to raw /film.mp4.
+    let usedFallback = false;
 
     const beats = [...stage.querySelectorAll<HTMLElement>("[data-beat]")].map((el) => {
       let clock = 0;
@@ -831,9 +789,16 @@ function CharterFilm() {
     let lastBoxH = -1;
     let filmActive = false;
 
+    const getTargetPlaybackRate = () => (usedFallback ? 2.0 : 1.0);
+    const getEndAt = () => {
+      const dur = Number.isFinite(v.duration) && v.duration > 1 ? v.duration : SOURCE_DURATION;
+      return Math.max(0.5, dur * (HOLD_TIME / SOURCE_DURATION));
+    };
+
     const startPlayback = () => {
       if (finished || disposed) return;
-      if (v.playbackRate !== PLAYBACK_SPEED) v.playbackRate = PLAYBACK_SPEED;
+      const targetRate = getTargetPlaybackRate();
+      if (v.playbackRate !== targetRate) v.playbackRate = targetRate;
       const attempt = v.play();
       if (!attempt) return;
       attempt
@@ -842,7 +807,7 @@ function CharterFilm() {
             v.pause();
             return;
           }
-          if (v.playbackRate !== PLAYBACK_SPEED) v.playbackRate = PLAYBACK_SPEED;
+          if (v.playbackRate !== targetRate) v.playbackRate = targetRate;
           wake();
         })
         .catch(() => {
@@ -864,17 +829,18 @@ function CharterFilm() {
 
     const write = (now: number) => {
       const g = geometry.current;
+      const endAt = getEndAt();
       const rawTime = v.currentTime || 0;
 
-      if (!finished && (rawTime >= HOLD_TIME || v.ended)) {
+      if (!finished && (rawTime >= endAt || v.ended)) {
         finished = true;
         if (!v.paused) v.pause();
         if (v.ended && v.readyState >= 1) {
-          v.currentTime = HOLD_TIME;
+          v.currentTime = endAt;
         }
       }
 
-      const t = finished ? HOLD_TIME : clamp(rawTime, 0, HOLD_TIME);
+      const t = finished ? HOLD_TIME : clamp((rawTime / endAt) * HOLD_TIME, 0, HOLD_TIME);
       timeRef.current = t;
 
       const bright = t >= BRIGHT_FROM;
@@ -889,30 +855,8 @@ function CharterFilm() {
       const pan = followCrop * clamp((0.5 - focusX(t)) * g.fw, -room, room);
       const settle = smooth(clamp((t - SETTLE_RANGE[0]) / (SETTLE_RANGE[1] - SETTLE_RANGE[0])));
       const scale = 1 + SETTLE_SCALE * (1 - settle);
-
-      let effG = g;
-      let effPan = pan;
-
-      if (usingMobileCut) {
-        // hero-mobile.mp4 is already 9:16 portrait with horizontal action crop baked in
-        const mw = Math.max(g.w, (g.h * 9) / 16);
-        const mh = Math.max(g.h, (g.w * 16) / 9);
-        const effFw = (mh * 16) / 9;
-        effG = { w: g.w, h: g.h, fw: effFw, fh: mh };
-        effPan = (0.5 - focusX(t)) * effFw;
-        put(v, "width", `${mw.toFixed(1)}px`);
-        put(v, "height", `${mh.toFixed(1)}px`);
-        put(
-          v,
-          "transform",
-          `translate3d(${(-mw / 2).toFixed(1)}px, ${(-mh / 2).toFixed(1)}px, 0) scale(${scale.toFixed(4)})`,
-        );
-      } else {
-        put(v, "width", "");
-        put(v, "height", "");
-        const filmTransform = `translate3d(${(-g.fw / 2 + pan).toFixed(1)}px, ${(-g.fh / 2).toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
-        put(v, "transform", filmTransform);
-      }
+      const filmTransform = `translate3d(${(-g.fw / 2 + pan).toFixed(1)}px, ${(-g.fh / 2).toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+      put(v, "transform", filmTransform);
       put(stage, "clip-path", "none");
 
       const since = now - introStart;
@@ -967,7 +911,7 @@ function CharterFilm() {
         put(b.el, "filter", blur < 0.4 || op < 0.01 ? "none" : `blur(${blur.toFixed(1)}px)`);
         put(b.el, "visibility", op < 0.003 || visible < 0.003 ? "hidden" : "visible");
         if (beat.rise) {
-          put(b.el, "clip-path", visible > 0.003 ? behindAircraft(t, effG, effPan, scale) : "none");
+          put(b.el, "clip-path", visible > 0.003 ? behindAircraft(t, g, pan, scale) : "none");
         }
       }
       const cueIn = easeOut(clamp((since - 1400) / 900));
@@ -1031,16 +975,21 @@ function CharterFilm() {
     const onEnded = () => {
       finished = true;
       v.pause();
-      if (v.readyState >= 1) v.currentTime = HOLD_TIME;
+      if (v.readyState >= 1) v.currentTime = getEndAt();
       wake();
     };
     const onError = () => {
-      if (activeSrc !== FALLBACK_VIDEO_SRC) {
-        usingMobileCut = false;
-        setFallbackSrc(FALLBACK_VIDEO_SRC);
+      if (!usedFallback && v.src && !v.src.endsWith(FALLBACK_VIDEO_SRC)) {
+        usedFallback = true;
+        const savedRatio = (v.currentTime || 0) / getEndAt();
+        v.defaultPlaybackRate = 2.0;
+        v.playbackRate = 2.0;
+        v.src = FALLBACK_VIDEO_SRC;
+        v.load();
+        if (savedRatio > 0) v.currentTime = savedRatio * HOLD_TIME;
         return;
       }
-      console.warn(`Could not load ${v.currentSrc || activeSrc}.`);
+      console.warn(`Could not load ${v.currentSrc || VIDEO_SRC}.`);
     };
     v.addEventListener("canplay", onCanPlay);
     v.addEventListener("loadedmetadata", onCanPlay);
@@ -1066,7 +1015,7 @@ function CharterFilm() {
       soundRef.current?.dispose();
       soundRef.current = null;
     };
-  }, [geometry, activeSrc, isMobileCut]);
+  }, [geometry]);
 
   const toggleSound = () => {
     const s = (soundRef.current ??= new AirSound());
@@ -1093,7 +1042,7 @@ function CharterFilm() {
         <video
           ref={videoRef}
           className="air-film"
-          src={activeSrc}
+          src={VIDEO_SRC}
           autoPlay
           muted
           playsInline
@@ -1103,7 +1052,6 @@ function CharterFilm() {
           tabIndex={-1}
           aria-hidden="true"
         />
-        <div className="air-grain" ref={grainRef} aria-hidden="true" />
 
         <div className="air-copy">
           <div className="air-beat air-cold" data-beat="cold">
@@ -1214,13 +1162,11 @@ function Label({ text }: { text: string }) {
 function CharterStill() {
   const openRef = useRef<HTMLElement>(null);
   const endRef = useRef<HTMLElement>(null);
-  const portrait = usePortrait();
-  const [fallbackStillSrc, setFallbackStillSrc] = useState<string | null>(null);
-  const stillSrc = fallbackStillSrc ?? (portrait ? MOBILE_VIDEO_SRC : VIDEO_SRC);
+  const [stillSrc, setStillSrc] = useState(VIDEO_SRC);
   useFilmVars(openRef);
   useFilmVars(endRef);
   const fallbackStill = () => {
-    setFallbackStillSrc(FALLBACK_VIDEO_SRC);
+    setStillSrc((prev) => (prev === FALLBACK_VIDEO_SRC ? prev : FALLBACK_VIDEO_SRC));
   };
   return (
     <>
@@ -1382,15 +1328,6 @@ const CSS = `
   will-change: transform;
   pointer-events: none;
   background: transparent;
-}
-
-.ctsf .air-grain {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background-repeat: repeat;
-  image-rendering: pixelated;
-  transform: translateZ(0);
 }
 
 .ctsf .air-copy {
@@ -1589,7 +1526,6 @@ const CSS = `
 
   .ctsf .air-run {
     height: 100svh;
-    min-height: 520px;
   }
 
   .ctsf .air-head--cold {

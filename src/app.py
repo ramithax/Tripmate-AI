@@ -22,7 +22,6 @@ from video_service import (  # noqa: E402
     ALLOWED_PRESETS,
     ALLOWED_VIDEO_EXTENSIONS,
     VideoProcessingError,
-    ensure_hero_mobile_video,
     ensure_hero_video,
     get_max_upload_bytes,
     get_storage_dir,
@@ -33,7 +32,7 @@ from video_service import (  # noqa: E402
 )
 
 BYTE_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
-STREAM_CHUNK_SIZE = 256 * 1024  # 256 KB per streamed chunk
+STREAM_CHUNK_SIZE = 512 * 1024  # 512 KB per streamed chunk
 UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB per streamed upload write
 
 
@@ -41,7 +40,6 @@ UPLOAD_CHUNK_SIZE = 1024 * 1024  # 1 MB per streamed upload write
 async def lifespan(_app: FastAPI):
     try:
         await run_in_threadpool(ensure_hero_video)
-        await run_in_threadpool(ensure_hero_mobile_video)
     except Exception:
         traceback.print_exc()
     yield

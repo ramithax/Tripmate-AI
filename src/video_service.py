@@ -295,6 +295,9 @@ def optimize_video(
     max_width: int | None = None,
     keyframe_interval: int | None = None,
     disable_b_frames: bool = False,
+    target_fps: int | None = None,
+    speed_factor: float | None = None,
+    max_bitrate: str | None = None,
     force_reencode: bool = False,
 ) -> dict[str, Any]:
     """
@@ -309,11 +312,18 @@ def optimize_video(
 
     original_meta = probe_video(input_path)
 
-    if not force_reencode and is_already_optimized(
-        original_meta,
-        input_path,
-        effective_max_width,
-        require_intra_seek=disable_b_frames,
+    transform_requested = (
+        speed_factor is not None or target_fps is not None or max_bitrate is not None
+    )
+    if (
+        not force_reencode
+        and not transform_requested
+        and is_already_optimized(
+            original_meta,
+            input_path,
+            effective_max_width,
+            require_intra_seek=disable_b_frames,
+        )
     ):
         output_path.parent.mkdir(parents=True, exist_ok=True)
         if input_path.resolve() != output_path.resolve():
@@ -343,16 +353,25 @@ def optimize_video(
         "yuv420p",
     ]
 
+    vf_filters: list[str] = []
+    if speed_factor and speed_factor > 0 and abs(speed_factor - 1.0) > 1e-3:
+        vf_filters.append(f"setpts=PTS/{speed_factor:.4f}")
+    if target_fps and target_fps > 0:
+        vf_filters.append(f"framerate=fps={target_fps}")
     orig_width = original_meta.get("width") or 0
     if orig_width > effective_max_width:
-        cmd.extend(["-vf", f"scale='min({effective_max_width},iw)':-2"])
+        vf_filters.append(f"scale='min({effective_max_width},iw)':-2")
+    if vf_filters:
+        cmd.extend(["-vf", ",".join(vf_filters)])
 
+    if max_bitrate:
+        cmd.extend(["-maxrate", max_bitrate, "-bufsize", max_bitrate])
     if disable_b_frames:
         cmd.extend(["-bf", "0"])
     if keyframe_interval and keyframe_interval > 0:
         cmd.extend(["-g", str(keyframe_interval)])
 
-    if original_meta.get("audio_codec"):
+    if original_meta.get("audio_codec") and not (speed_factor and abs(speed_factor - 1.0) > 1e-3):
         cmd.extend(["-c:a", "aac", "-b:a", "128k"])
     else:
         cmd.append("-an")
@@ -512,138 +531,21 @@ def get_video_record_and_path(video_id: str) -> tuple[dict[str, Any], Path] | No
     return _to_public_video(row), candidate
 
 
-def _build_mobile_focus_expr() -> str:
-    """Piecewise-linear normalized horizontal focus matching hero FOCUS_X."""
-    points = (
-        (0.0, 0.70),
-        (1.5, 0.68),
-        (3.0, 0.63),
-        (4.5, 0.57),
-        (5.75, 0.52),
-        (7.3, 0.50),
-        (10.4, 0.47),
-        (11.5, 0.50),
-        (13.25, 0.51),
-        (15.3, 0.53),
-    )
-    expr = f"{points[-1][1]:.4f}"
-    for (t0, x0), (t1, x1) in reversed(list(zip(points, points[1:]))):
-        slope = (x1 - x0) / (t1 - t0)
-        seg = f"({x0:.4f}+(t-{t0:.2f})*({slope:.6f}))"
-        expr = f"if(lt(t,{t1:.2f}),{seg},{expr})"
-    return expr
-
-
-def ensure_hero_mobile_video() -> dict[str, Any] | None:
-    """
-    Generate a crisp 9:16 portrait cut (hero-mobile.mp4) tracking the horizontal
-    action so mobile phones stream full-detail portrait pixels instead of zooming
-    into ~26% of a 16:9 desktop frame.
-    """
-    init_video_table()
-    if not HERO_SOURCE_CANDIDATE.is_file():
-        return None
-
-    orig_meta = probe_video(HERO_SOURCE_CANDIDATE)
-    orig_h = int(orig_meta.get("height") or 1080)
-    target_w, target_h = (1080, 1920) if orig_h >= 1920 else (720, 1280)
-
-    existing = get_video_record_and_path("hero-mobile")
-    if existing:
-        record, path = existing
-        meta = probe_video(path)
-        if (
-            meta.get("width") == target_w
-            and meta.get("height") == target_h
-            and meta.get("video_codec") == "h264"
-            and meta.get("pixel_format") == "yuv420p"
-            and meta.get("faststart")
-        ):
-            return record
-
-    storage_dir = get_storage_dir()
-    target_path = storage_dir / "hero-mobile.mp4"
-    temp_output = storage_dir / f".tmp_{uuid.uuid4().hex}_{target_path.name}"
-    focus_expr = _build_mobile_focus_expr()
-    vf = (
-        f"crop=trunc(ih*9/32)*2:ih:'clip(iw*({focus_expr})-ow/2,0,iw-ow)':0,"
-        f"scale={target_w}:{target_h}:flags=lanczos,"
-        "unsharp=5:5:0.45:5:5:0.0"
-    )
-
-    cmd = [
-        "ffmpeg",
-        "-y",
-        "-i",
-        str(HERO_SOURCE_CANDIDATE),
-        "-vf",
-        vf,
-        "-c:v",
-        "libx264",
-        "-preset",
-        get_ffmpeg_preset(),
-        "-crf",
-        "19",
-        "-pix_fmt",
-        "yuv420p",
-        "-g",
-        "12",
-    ]
-    if orig_meta.get("audio_codec"):
-        cmd.extend(["-c:a", "aac", "-b:a", "128k"])
-    else:
-        cmd.append("-an")
-    cmd.extend(["-movflags", "+faststart", str(temp_output)])
-
-    acquired = _FFMPEG_SEMAPHORE.acquire(timeout=120)
-    if not acquired:
-        raise VideoProcessingError("Video optimizer is busy. Please retry shortly.")
-
-    try:
-        subprocess.run(cmd, capture_output=True, text=True, timeout=300, check=True)
-        if not temp_output.exists() or temp_output.stat().st_size == 0:
-            raise VideoProcessingError("FFmpeg produced an empty mobile hero video.")
-        os.replace(temp_output, target_path)
-    except FileNotFoundError as exc:
-        raise VideoProcessingError("FFmpeg is not installed or not found in PATH.") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise VideoProcessingError("FFmpeg timed out generating mobile hero video.") from exc
-    except subprocess.CalledProcessError as exc:
-        detail = (exc.stderr or "").strip().splitlines()
-        summary = detail[-1] if detail else "Unknown FFmpeg mobile encoding error."
-        raise VideoProcessingError(f"FFmpeg mobile optimization failed: {summary}") from exc
-    finally:
-        _FFMPEG_SEMAPHORE.release()
-        if temp_output.exists():
-            try:
-                temp_output.unlink()
-            except OSError:
-                pass
-
-    optimized_meta = probe_video(target_path)
-    return save_video_record(
-        video_id="hero-mobile",
-        title="Cabin to Sky Hero Film (Mobile Portrait)",
-        original_filename=HERO_SOURCE_CANDIDATE.name,
-        storage_filename=target_path.name,
-        meta=optimized_meta,
-        original_file_size=orig_meta.get("file_size"),
-        optimized=True,
-    )
-
-
 def ensure_hero_video() -> dict[str, Any] | None:
     """
-    Register and optimize the local hero video (public/film.mp4) once so it
-    streams via HTTP Byte-Range requests with fast intra-friendly keyframes.
+    Register and optimize the local hero video (public/film.mp4) into a lightweight,
+    60 FPS faststart H.264 stream (~2.1x pace, playbackRate=1.0) for lag-free playback.
     """
     init_video_table()
     existing = get_video_record_and_path("hero")
     if existing:
         record, path = existing
-        # Verify existing hero file already has B-frames removed for smooth scrubbing
         meta = probe_video(path)
-        if int(meta.get("has_b_frames") or 0) == 0 and meta.get("faststart"):
+        if (
+            meta.get("faststart")
+            and (meta.get("frame_rate") or 0) >= 58
+            and (meta.get("duration") or 99) < 9.0
+        ):
             return record
 
     if not HERO_SOURCE_CANDIDATE.is_file():
@@ -654,10 +556,13 @@ def ensure_hero_video() -> dict[str, Any] | None:
     result = optimize_video(
         HERO_SOURCE_CANDIDATE,
         target_path,
-        crf=get_ffmpeg_crf(),
-        preset=get_ffmpeg_preset(),
-        keyframe_interval=4,
-        disable_b_frames=True,
+        crf=23,
+        preset="fast",
+        keyframe_interval=60,
+        target_fps=60,
+        speed_factor=2.1,
+        max_bitrate="3200k",
+        force_reencode=True,
     )
     return save_video_record(
         video_id="hero",
