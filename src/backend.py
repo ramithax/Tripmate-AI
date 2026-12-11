@@ -68,7 +68,7 @@ def get_freellmapi():
         base_url=base_url,
         api_key=api_key,
         temperature=0.2,
-        timeout=60,
+        timeout=25,
         max_retries=0
     )
 
@@ -83,14 +83,17 @@ def get_groq():
         model="openai/gpt-oss-120b",
         api_key=api_key,
         temperature=0.2,
+        timeout=30,
         max_retries=0
     )
 
 
 def invoke_with_fallback(messages):
+    # Use Groq first (sub-second responses, handles long travel prompts reliably)
+    # and fall back to FreeLLMAPI with a bounded timeout if Groq fails.
     providers = [
+        ("Groq", get_groq),
         ("FreeLLMAPI", get_freellmapi),
-        ("Groq", get_groq)
     ]
 
     errors = []
@@ -106,11 +109,13 @@ def invoke_with_fallback(messages):
             return response
 
         except Exception as error:
-            logger.exception(
-                "%s failed. Trying next provider.",
-                provider_name
+            logger.warning(
+                "%s failed (%s: %s). Trying next provider.",
+                provider_name,
+                type(error).__name__,
+                error,
             )
-            errors.append(f"{provider_name}: {error}")
+            errors.append(f"{provider_name}: {type(error).__name__}: {error}")
 
     raise RuntimeError(
         "All LLM providers failed:\n" + "\n".join(errors)
@@ -128,30 +133,95 @@ class TravelState(TypedDict):
     llm_calls: int
 
 
-# FLIGHT AGENT
+# Flight Tool Router Prompt
+FLIGHT_AGENT_PROMPT = """
+You are a travel flight expert.
 
+User Query:
+{query}
+
+Airport Information:
+{airport_data}
+
+Airline Information:
+{airline_data}
+
+Generate:
+
+1. Likely departure airport
+2. Likely arrival airport
+3. Airlines serving this route
+4. Typical flight duration
+5. Estimated airfare range
+6. Peak season pricing warning
+7. Booking advice
+
+Return concise travel guidance.
+"""
+
+
+
+
+async def _fetch_aviation_context():
+    airports = await aviation_mcp_tools("list_airports")
+    airlines = await aviation_mcp_tools("list_airlines")
+    return airports, airlines
+
+
+# Flight Agent
 def flight_agent(state: TravelState):
+    print("\nINSIDE FLIGHT AGENT\n")
 
     query = state["user_query"]
 
-    flight_data = search_flights(query)
+    try:
+        airports, airlines = asyncio.run(_fetch_aviation_context())
+
+        print("\nAIRPORTS:", airports)
+        print("\nAIRLINES:", airlines)
+
+        prompt = FLIGHT_AGENT_PROMPT.format(
+            query=query,
+            airport_data=str(airports)[:3000],
+            airline_data=str(airlines)[:3000]
+        )
+
+        response = invoke_with_fallback([
+            SystemMessage(
+                content="You are an expert travel flight planner."
+            ),
+            HumanMessage(content=prompt)
+        ])
+
+        flight_data = response.content
+
+    except Exception as e:
+
+        flight_data = f"Flight information unavailable: {str(e)}"
 
     return {
         "flight_results": flight_data,
         "messages": [
-            AIMessage(content="Flight results fetched.")
+            AIMessage(
+                content="Flight recommendations generated"
+            )
         ],
         "llm_calls": state.get("llm_calls", 0) + 1
     }
 
 
-# HOTEL AGENT
+# =========================
+# Hotel Agent
+# =========================
 
 def hotel_agent(state: TravelState):
-
     query = f"Best hotels for {state['user_query']}"
-
-    hotel_results = asyncio.run(tavily_mcp_search(query))
+    try:
+        raw_results = asyncio.run(tavily_mcp_search(query))
+        hotel_results = str(raw_results)[:2500]
+    except Exception as e:
+        logger.warning("Hotel search failed (%s): %s", type(e).__name__, e)
+        hotel_results = f"Hotel search unavailable: {e}"
 
     return {
         "hotel_results": hotel_results,
@@ -173,10 +243,10 @@ User Query:
 {state['user_query']}
 
 Flight Results:
-{state['flight_results']}
+{str(state['flight_results'])[:2000]}
 
 Hotel Results:
-{state['hotel_results']}
+{str(state['hotel_results'])[:2500]}
 
 Make the itinerary concise, scannable, and easy to follow without overwhelming detail.
 
@@ -220,13 +290,13 @@ User Request:
 {state['user_query']}
 
 Flights:
-{state['flight_results']}
+{str(state['flight_results'])[:2000]}
 
 Hotels:
-{state['hotel_results']}
+{str(state['hotel_results'])[:1500]}
 
 Itinerary:
-{state['itinerary']}
+{str(state['itinerary'])[:3000]}
 
 Format the final answer cleanly and concisely using these sections:
 
