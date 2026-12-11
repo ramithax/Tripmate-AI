@@ -4,6 +4,7 @@ import certifi
 import uuid
 import operator
 import logging
+import asyncio
 
 from dotenv import load_dotenv
 from typing import TypedDict, Annotated
@@ -29,8 +30,8 @@ from langchain_core.messages import (
 from langchain_groq import ChatGroq
 from langchain_openai import ChatOpenAI
 
-from tools.tavily_tool import tavily_search
-from tools.flight_tool import search_flights
+from mcp_client import  tavily_mcp_search,aviation_mcp_tools
+
 
 
 # DATABASE CONFIGURATION
@@ -150,7 +151,7 @@ def hotel_agent(state: TravelState):
 
     query = f"Best hotels for {state['user_query']}"
 
-    hotel_results = tavily_search(query)
+    hotel_results = asyncio.run(tavily_mcp_search(query))
 
     return {
         "hotel_results": hotel_results,
