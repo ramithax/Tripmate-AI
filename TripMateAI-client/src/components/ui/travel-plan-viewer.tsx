@@ -1,11 +1,13 @@
 import { Fragment, useMemo, useState, type ReactNode } from "react";
 import {
+  ArrowDownRight,
   Building2,
   CalendarDays,
   Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  CloudSun,
   Copy,
   ExternalLink,
   Lightbulb,
@@ -19,8 +21,23 @@ export interface LivePlanData {
   answer: string;
   flight_results?: string;
   hotel_results?: string;
+  weather_results?: string;
   itinerary?: string;
   llm_calls?: number;
+}
+
+interface ParsedWeather {
+  city: string;
+  temperature_c?: number;
+  feels_like_c?: number;
+  humidity?: number;
+  condition?: string;
+  wind_speed?: number;
+  forecast: Array<{
+    datetime: string;
+    temperature: number;
+    weather: string;
+  }>;
 }
 
 interface ParsedFlight {
@@ -107,6 +124,73 @@ function parseFlightResults(raw?: string): { header: string; flights: ParsedFlig
 
 function parseHotelResults(raw?: string): ParsedHotel[] {
   if (!raw) return [];
+
+  // 1. Handle Tavily MCP response payload: "[{'type': 'text', 'text': '{\"results\": [...]}'}]"
+  const trimmed = raw.trim();
+  if (trimmed.includes("'results'") || trimmed.includes('"results"')) {
+    let payloadText = trimmed;
+    const textFieldMatch = trimmed.match(/['"]text['"]:\s*(['"])([\s\S]*)$/);
+    if (textFieldMatch) {
+      payloadText = textFieldMatch[2]
+        .replace(/\\n/g, "\n")
+        .replace(/\\"/g, '"')
+        .replace(/\\'/g, "'");
+    }
+
+    try {
+      const jsonMatch = payloadText.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]) as {
+          results?: Array<{ title?: string; url?: string; content?: string }>;
+        };
+        if (Array.isArray(parsed.results) && parsed.results.length > 0) {
+          return parsed.results.map((r, idx) => {
+            const url = r.url || "";
+            let domain = "";
+            if (url) {
+              try {
+                domain = new URL(url).hostname.replace(/^www\./, "");
+              } catch {
+                domain = url;
+              }
+            }
+            return {
+              index: String(idx + 1).padStart(2, "0"),
+              title: (r.title || domain || `Stay Option ${idx + 1}`).trim(),
+              url,
+              domain,
+              snippet: (r.content || "").replace(/\s+/g, " ").trim().slice(0, 240),
+            };
+          });
+        }
+      }
+    } catch {
+      // Payload was truncated at backend limit — extract complete result entries via regex
+      const items: ParsedHotel[] = [];
+      const itemRegex =
+        /"url":\s*"([^"]+)"[\s\S]*?"title":\s*"([^"]+)"[\s\S]*?"content":\s*"([^"]*)/g;
+      let m: RegExpExecArray | null;
+      while ((m = itemRegex.exec(payloadText)) !== null) {
+        const url = m[1];
+        let domain = "";
+        try {
+          domain = new URL(url).hostname.replace(/^www\./, "");
+        } catch {
+          domain = url;
+        }
+        items.push({
+          index: String(items.length + 1).padStart(2, "0"),
+          title: m[2].replace(/\\"/g, '"').trim(),
+          url,
+          domain,
+          snippet: m[3].replace(/\\"/g, '"').replace(/\s+/g, " ").trim().slice(0, 240),
+        });
+      }
+      if (items.length > 0) return items;
+    }
+  }
+
+  // 2. Plain markdown numbered hotel blocks
   const entries = raw.split(/\n\n+/).filter(Boolean);
   const items: ParsedHotel[] = [];
 
@@ -145,6 +229,51 @@ function parseHotelResults(raw?: string): ParsedHotel[] {
   return items;
 }
 
+function parseWeatherResults(raw?: string): ParsedWeather | null {
+  if (!raw) return null;
+
+  const extractJsonBlock = (sectionText: string): Record<string, unknown> | null => {
+    const textFieldMatch = sectionText.match(/'text':\s*'([\s\S]*?)'\s*(?:,|})/);
+    const candidate = textFieldMatch
+      ? textFieldMatch[1].replace(/\\n/g, "\n").replace(/\\'/g, "'")
+      : sectionText;
+    const jsonMatch = candidate.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) return null;
+    try {
+      return JSON.parse(jsonMatch[0]) as Record<string, unknown>;
+    } catch {
+      return null;
+    }
+  };
+
+  const parts = raw.split(/Forecast:/i);
+  const currentObj = extractJsonBlock(parts[0] ?? raw);
+  const forecastObj = parts[1] ? extractJsonBlock(parts[1]) : null;
+
+  const destMatch = raw.match(/Destination:\s*(.+)/i);
+  const city =
+    (typeof currentObj?.city === "string" && currentObj.city) ||
+    (typeof forecastObj?.city === "string" && forecastObj.city) ||
+    destMatch?.[1]?.trim() ||
+    "";
+
+  if (!city && !currentObj && !forecastObj) return null;
+
+  const forecastList = Array.isArray(forecastObj?.forecast)
+    ? (forecastObj.forecast as Array<{ datetime: string; temperature: number; weather: string }>)
+    : [];
+
+  return {
+    city,
+    temperature_c: typeof currentObj?.temperature_c === "number" ? currentObj.temperature_c : undefined,
+    feels_like_c: typeof currentObj?.feels_like_c === "number" ? currentObj.feels_like_c : undefined,
+    humidity: typeof currentObj?.humidity === "number" ? currentObj.humidity : undefined,
+    condition: typeof currentObj?.condition === "string" ? currentObj.condition : undefined,
+    wind_speed: typeof currentObj?.wind_speed === "number" ? currentObj.wind_speed : undefined,
+    forecast: forecastList,
+  };
+}
+
 function splitMarkdownSections(markdown: string): { intro: string; sections: PlanSection[] } {
   const lines = markdown.replace(/\r\n/g, "\n").split("\n");
   const sections: PlanSection[] = [];
@@ -158,11 +287,10 @@ function splitMarkdownSections(markdown: string): { intro: string; sections: Pla
     const match = trimmed.match(headingRegex);
     const headingText = match ? (match[1] || match[2] || "").replace(/\*\*/g, "").trim() : "";
 
-    // Only treat top-level headings (# / ##) or numbered main sections (1. .. 9.) as section cards
     const isTopHeading =
       Boolean(headingText) &&
-      (/^#{1,2}\s+/.test(trimmed) || /^(?:\*\*)?\d+\.\s+/.test(trimmed)) &&
-      headingText.length <= 70;
+      (/^#{1,3}\s+/.test(trimmed) || /^(?:\*\*)?\d+\.\s+/.test(trimmed)) &&
+      headingText.length <= 75;
 
     if (isTopHeading) {
       if (current) {
@@ -194,26 +322,107 @@ function splitMarkdownSections(markdown: string): { intro: string; sections: Pla
   };
 }
 
-function splitDayBlocks(body: string): { label: string; content: string }[] {
+function splitDayBlocksWithRemainder(body: string): {
+  days: { label: string; content: string }[];
+  remainder: string;
+} {
   const lines = body.split("\n");
   const days: { label: string; lines: string[] }[] = [];
-  const dayRegex = /^(?:#{2,4}\s*|\*\*)?(Day\s+\d+(?:\s*[:\-–—].*)?)(?:\*\*)?\s*$/i;
+  const remainderLines: string[] = [];
+  let inRemainder = false;
+
+  const dayRegex = /^(?:#{1,4}\s*|[-*•]\s*)?(?:\*\*)?(Day\s+\d+(?:\s*[:\-–—].*)?)(?:\*\*)?\s*$/i;
+  const nonDayHeadingRegex =
+    /^(?:#{1,4}\s*|\*\*)?(?:Estimated\s+(?:Budget|Total|Daily\s+(?:Expense|Budget))|Total\s+(?:Estimated\s+)?(?:Budget|Cost|Trip\s+Cost|Expense)|Budget\s+(?:Breakdown|Summary)|Final\s+Recommendations?|Practical\s+(?:Recommendations?|Tips)|Key\s+Local\s+Transport|Top\s+Recommended\s+Hotels?)\b/i;
 
   for (const line of lines) {
-    const match = line.trim().match(dayRegex);
+    const trimmed = line.trim();
+    const match = trimmed.match(dayRegex);
     if (match) {
+      inRemainder = false;
       const cleanLabel = match[1].replace(/\*\*/g, "").trim();
       days.push({ label: cleanLabel, lines: [] });
+    } else if (days.length > 0 && nonDayHeadingRegex.test(trimmed)) {
+      inRemainder = true;
+      remainderLines.push(line);
+    } else if (inRemainder) {
+      remainderLines.push(line);
     } else if (days.length > 0) {
       days[days.length - 1].lines.push(line);
     }
   }
 
-  if (days.length < 2) return [];
-  return days.map((d) => ({
-    label: d.label,
-    content: d.lines.join("\n").trim(),
-  }));
+  if (days.length === 0) {
+    return { days: [], remainder: "" };
+  }
+
+  return {
+    days: days.map((d) => ({
+      label: d.label,
+      content: d.lines.join("\n").trim(),
+    })),
+    remainder: remainderLines.join("\n").trim(),
+  };
+}
+
+function splitDayBlocks(body: string): { label: string; content: string }[] {
+  return splitDayBlocksWithRemainder(body).days;
+}
+
+function extractTripBoardModel(data: LivePlanData) {
+  const parsedAnswer = splitMarkdownSections(data.answer || "");
+  const findSection = (keywords: string[]) =>
+    parsedAnswer.sections.find((s) =>
+      keywords.some((kw) => s.title.toLowerCase().includes(kw)),
+    );
+
+  const summarySec = findSection(["summary", "overview"]);
+  const flightSec = findSection(["flight"]);
+  const hotelSec = findSection(["hotel", "stay", "accommodat"]);
+  const itinerarySec = findSection(["itinerary", "day-by-day", "schedule"]);
+  const budgetSec = findSection(["budget", "cost", "expense", "total"]);
+  const tipsSec = findSection(["recommend", "tip", "advice"]);
+
+  let parsedDays = itinerarySec
+    ? splitDayBlocksWithRemainder(itinerarySec.body)
+    : { days: [], remainder: "" };
+  if (parsedDays.days.length === 0 && data.itinerary) {
+    parsedDays = splitDayBlocksWithRemainder(data.itinerary);
+  }
+  if (parsedDays.days.length === 0) {
+    parsedDays = splitDayBlocksWithRemainder(data.answer || "");
+  }
+
+  const combinedBudget = [budgetSec?.body, parsedDays.remainder]
+    .filter((part): part is string => Boolean(part && part.trim()))
+    .join("\n\n");
+
+  const rawSummary =
+    summarySec?.body ||
+    parsedAnswer.intro ||
+    (data.answer || "")
+      .replace(/^#+\s+.*$/gm, "")
+      .trim();
+  const cleanSummary = rawSummary
+    .replace(/\*\*/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const shortSummary =
+    cleanSummary.length > 220 ? `${cleanSummary.slice(0, 217).trim()}…` : cleanSummary;
+
+  const weather = parseWeatherResults(data.weather_results);
+
+  return {
+    parsedAnswer,
+    summaryText: shortSummary,
+    days: parsedDays.days,
+    flightSectionBody: flightSec?.body ?? "",
+    hotelSectionBody: hotelSec?.body ?? "",
+    itineraryFallbackBody: itinerarySec?.body ?? data.itinerary ?? "",
+    budgetSectionBody: combinedBudget,
+    tipsSectionBody: tipsSec?.body ?? "",
+    weather,
+  };
 }
 
 function formatIsoTime(raw: string): string {
@@ -347,12 +556,12 @@ function RichText({ text }: { text: string }) {
         i++;
       }
       blocks.push(
-        <div key={key++} className="my-2 overflow-x-auto rounded-xl border border-slate-200/80">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-slate-50 text-[11px] font-semibold text-slate-700">
+        <div key={key++} className="my-2 overflow-x-auto rounded-xl border border-slate-200/90">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead className="bg-slate-50 text-xs font-semibold text-slate-700">
               <tr>
                 {headerCells.map((h, idx) => (
-                  <th key={idx} className="border-b border-slate-200 px-3 py-2">
+                  <th key={idx} className="border-b border-slate-200 px-3.5 py-2.5">
                     {renderInline(h)}
                   </th>
                 ))}
@@ -360,9 +569,9 @@ function RichText({ text }: { text: string }) {
             </thead>
             <tbody className="divide-y divide-slate-100 bg-white">
               {rows.map((row, rIdx) => (
-                <tr key={rIdx}>
+                <tr key={rIdx} className="hover:bg-slate-50/50">
                   {row.map((cell, cIdx) => (
-                    <td key={cIdx} className="align-top px-3 py-2 text-slate-600">
+                    <td key={cIdx} className="align-top px-3.5 py-2.5 text-slate-700">
                       {renderCellLines(cell)}
                     </td>
                   ))}
@@ -379,7 +588,7 @@ function RichText({ text }: { text: string }) {
     const subMatch = line.match(/^#{2,4}\s+(.+)$/);
     if (subMatch) {
       blocks.push(
-        <h5 key={key++} className="pt-2 text-xs font-semibold tracking-tight text-slate-900">
+        <h5 key={key++} className="pt-2 text-sm font-semibold tracking-tight text-slate-900">
           {renderInline(subMatch[1])}
         </h5>,
       );
@@ -395,10 +604,10 @@ function RichText({ text }: { text: string }) {
         i++;
       }
       blocks.push(
-        <ul key={key++} className="space-y-1.5 pl-1">
+        <ul key={key++} className="space-y-2 pl-1">
           {items.map((item, idx) => (
-            <li key={idx} className="flex items-start gap-2 text-xs leading-relaxed text-slate-600">
-              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500/70" />
+            <li key={idx} className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-700">
+              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-sky-500/80" />
               <span>{renderInline(item)}</span>
             </li>
           ))}
@@ -415,11 +624,11 @@ function RichText({ text }: { text: string }) {
         i++;
       }
       blocks.push(
-        <ol key={key++} className="space-y-1.5 pl-1">
+        <ol key={key++} className="space-y-2 pl-1">
           {items.map((item, idx) => (
-            <li key={idx} className="flex items-start gap-2 text-xs leading-relaxed text-slate-600">
+            <li key={idx} className="flex items-start gap-2.5 text-sm leading-relaxed text-slate-700">
               <span
-                className="mt-0.5 shrink-0 text-[11px] font-semibold text-sky-700"
+                className="mt-0.5 shrink-0 text-xs font-semibold text-sky-700"
                 style={{ fontFamily: '"JetBrains Mono", monospace' }}
               >
                 {idx + 1}.
@@ -444,7 +653,7 @@ function RichText({ text }: { text: string }) {
       i++;
     }
     blocks.push(
-      <p key={key++} className="text-xs leading-relaxed text-slate-600 md:text-[13px]">
+      <p key={key++} className="text-sm leading-relaxed text-slate-700 md:text-[15px]">
         {renderInline(paraLines.join(" "))}
       </p>,
     );
@@ -571,8 +780,8 @@ function FlightsView({ raw }: { raw: string }) {
 
   if (flights.length === 0) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed whitespace-pre-wrap text-slate-600">
-        {raw}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5">
+        <RichText text={raw} />
       </div>
     );
   }
@@ -689,46 +898,512 @@ function HotelsView({ raw }: { raw: string }) {
 
   if (hotels.length === 0) {
     return (
-      <div className="rounded-2xl border border-slate-200 bg-white p-4 text-xs leading-relaxed whitespace-pre-wrap text-slate-600">
-        {raw}
+      <div className="rounded-2xl border border-slate-200 bg-white p-5">
+        <RichText text={raw} />
       </div>
     );
   }
 
   return (
-    <div className="grid gap-3">
-      {hotels.map((item) => (
-        <div
-          key={`${item.index}-${item.title}`}
-          className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-2xs transition-colors hover:border-sky-200"
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-5 py-3">
+        <h4 className="flex items-center gap-2 text-sm font-semibold text-slate-900">
+          <Building2 className="h-4 w-4 text-sky-700" />
+          Stay Search Results
+        </h4>
+        <span
+          className="text-xs font-medium text-slate-500"
+          style={{ fontFamily: '"JetBrains Mono", monospace' }}
         >
-          <div className="mb-1.5 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-2.5">
-              <span
-                className="mt-0.5 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-600"
-                style={{ fontFamily: '"JetBrains Mono", monospace' }}
-              >
-                {item.index}
-              </span>
-              <h4 className="text-xs font-semibold text-slate-900 md:text-sm">{item.title}</h4>
-            </div>
-            {item.url ? (
-              <a
-                href={item.url}
-                target="_blank"
-                rel="noreferrer noopener"
-                className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-[10px] font-medium text-sky-700 hover:border-sky-200 hover:bg-sky-50"
-              >
-                {item.domain || "Visit"}
-                <ExternalLink className="h-3 w-3" />
-              </a>
+          {hotels.length} sources
+        </span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full border-collapse text-left text-sm">
+          <thead>
+            <tr className="border-b border-slate-100 bg-slate-50/40 text-xs font-semibold tracking-[0.08em] text-slate-500 uppercase">
+              <th className="w-14 px-5 py-2.5">#</th>
+              <th className="px-5 py-2.5">Hotel / Guide</th>
+              <th className="w-36 px-5 py-2.5 text-right">Source</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {hotels.map((item) => (
+              <tr key={`${item.index}-${item.title}`} className="transition-colors hover:bg-slate-50/60">
+                <td
+                  className="align-top px-5 py-3.5 text-xs font-semibold text-sky-700"
+                  style={{ fontFamily: '"JetBrains Mono", monospace' }}
+                >
+                  {item.index}
+                </td>
+                <td className="align-top px-5 py-3.5">
+                  <p className="font-semibold text-slate-900">{item.title}</p>
+                  {item.snippet ? (
+                    <p className="mt-1 text-sm leading-relaxed text-slate-600">{item.snippet}</p>
+                  ) : null}
+                </td>
+                <td className="align-top px-5 py-3.5 text-right">
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-sky-700 hover:border-sky-200 hover:bg-sky-50"
+                    >
+                      {item.domain || "Visit"}
+                      <ExternalLink className="h-3.5 w-3.5" />
+                    </a>
+                  ) : (
+                    <span className="text-xs text-slate-400">—</span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function DayScheduleTable({ day }: { day: { label: string; content: string } }) {
+  const rows = useMemo(() => {
+    return day.content
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && l !== "---")
+      .map((line) => line.replace(/^[-*•]\s+/, "").trim());
+  }, [day.content]);
+
+  const hasBulletOnlyRows = rows.length > 0 && rows.every((r) => !r.startsWith("|") && !r.startsWith("#"));
+
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-5 py-3.5">
+        <div className="flex items-center gap-2">
+          <CalendarDays className="h-4 w-4 text-sky-700" strokeWidth={1.7} />
+          <h4 className="text-base font-semibold text-slate-900">{day.label}</h4>
+        </div>
+        <span
+          className="text-xs font-medium text-slate-500"
+          style={{ fontFamily: '"JetBrains Mono", monospace' }}
+        >
+          {rows.length} {rows.length === 1 ? "item" : "items"}
+        </span>
+      </div>
+
+      {hasBulletOnlyRows ? (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm md:text-[15px]">
+            <thead>
+              <tr className="border-b border-slate-100 bg-slate-50/40 text-xs font-semibold tracking-[0.08em] text-slate-500 uppercase">
+                <th className="w-16 px-5 py-2.5">Step</th>
+                <th className="px-5 py-2.5">Plan &amp; Highlights</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {rows.map((item, idx) => {
+                const splitMatch = item.match(/^\*\*([^*]+?)\*\*\s*[:\-–—]?\s*(.+)$/) ||
+                  item.match(/^([A-Za-z0-9 &/]{2,22}):\s+(.+)$/);
+                return (
+                  <tr key={idx} className="transition-colors hover:bg-slate-50/60">
+                    <td
+                      className="align-top px-5 py-3.5 text-xs font-semibold text-sky-700"
+                      style={{ fontFamily: '"JetBrains Mono", monospace' }}
+                    >
+                      {String(idx + 1).padStart(2, "0")}
+                    </td>
+                    <td className="px-5 py-3.5 leading-relaxed text-slate-700">
+                      {splitMatch ? (
+                        <span>
+                          <span className="font-semibold text-slate-900">{splitMatch[1]}: </span>
+                          {renderInline(splitMatch[2])}
+                        </span>
+                      ) : (
+                        renderInline(item)
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        <div className="p-5">
+          <RichText text={day.content} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+function WeatherPanel({ weather }: { weather: ParsedWeather }) {
+  return (
+    <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-4">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-sky-200 bg-sky-50 text-sky-700">
+            <CloudSun className="h-5 w-5" strokeWidth={1.7} />
+          </div>
+          <div>
+            <p className="text-sm font-semibold text-slate-900">{weather.city} Live Weather</p>
+            {weather.condition ? (
+              <p className="text-xs capitalize text-slate-600">{weather.condition}</p>
             ) : null}
           </div>
-          {item.snippet ? (
-            <p className="pl-7 text-xs leading-relaxed text-slate-600">{item.snippet}</p>
+        </div>
+
+        <div
+          className="flex flex-wrap items-center gap-3 text-sm text-slate-700"
+          style={{ fontFamily: '"JetBrains Mono", monospace' }}
+        >
+          {weather.temperature_c !== undefined ? (
+            <span className="rounded-lg bg-sky-50 px-3 py-1 font-semibold text-sky-800 ring-1 ring-sky-200/70">
+              {weather.temperature_c.toFixed(1)}°C
+            </span>
+          ) : null}
+          {weather.humidity !== undefined ? (
+            <span className="text-slate-600">Humidity {weather.humidity}%</span>
+          ) : null}
+          {weather.wind_speed !== undefined ? (
+            <span className="text-slate-600">Wind {weather.wind_speed} m/s</span>
           ) : null}
         </div>
-      ))}
+      </div>
+
+      {weather.forecast.length > 0 ? (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left text-sm">
+            <thead>
+              <tr className="border-b border-slate-100 bg-slate-50/40 text-xs font-semibold tracking-[0.08em] text-slate-500 uppercase">
+                <th className="px-5 py-2.5">Time</th>
+                <th className="px-5 py-2.5">Temp</th>
+                <th className="px-5 py-2.5">Conditions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {weather.forecast.map((slot) => (
+                <tr key={slot.datetime} className="hover:bg-slate-50/50">
+                  <td
+                    className="px-5 py-3 text-xs text-slate-700"
+                    style={{ fontFamily: '"JetBrains Mono", monospace' }}
+                  >
+                    {formatIsoTime(slot.datetime)}
+                  </td>
+                  <td
+                    className="px-5 py-3 font-semibold text-slate-900"
+                    style={{ fontFamily: '"JetBrains Mono", monospace' }}
+                  >
+                    {slot.temperature}°C
+                  </td>
+                  <td className="px-5 py-3 capitalize text-slate-700">{slot.weather}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function ChatTripSummaryCard({
+  data,
+  isOfflinePreview = false,
+  isSelected = false,
+  onSelect,
+}: {
+  data: LivePlanData;
+  isOfflinePreview?: boolean;
+  isSelected?: boolean;
+  onSelect?: () => void;
+}) {
+  const model = useMemo(() => extractTripBoardModel(data), [data]);
+
+  return (
+    <div
+      className={`w-full max-w-[92%] space-y-3 rounded-2xl rounded-bl-sm border p-5 text-sm transition-colors ${
+        isSelected
+          ? "border-sky-200 bg-sky-50/40 shadow-2xs"
+          : "border-slate-200 bg-slate-50/70"
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-sky-700 uppercase">
+          <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+          TripMate AI Plan Ready
+        </div>
+        {isOfflinePreview ? (
+          <span className="rounded-full border border-slate-200 bg-white px-3 py-0.5 text-xs font-medium text-slate-500">
+            Offline preview
+          </span>
+        ) : null}
+      </div>
+
+      <p className="text-sm leading-relaxed text-slate-800 md:text-[15px]">
+        {model.summaryText || "Your structured itinerary, flight route, and stay picks are ready below."}
+      </p>
+
+      <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-slate-200/70 pt-3">
+        <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-slate-700">
+          {model.days.length > 0 ? (
+            <span className="rounded-md bg-white px-2.5 py-1 ring-1 ring-slate-200/80">
+              {model.days.length} Days
+            </span>
+          ) : null}
+          {data.flight_results ? (
+            <span className="rounded-md bg-white px-2.5 py-1 ring-1 ring-slate-200/80">
+              Flights
+            </span>
+          ) : null}
+          {data.hotel_results ? (
+            <span className="rounded-md bg-white px-2.5 py-1 ring-1 ring-slate-200/80">
+              Stays
+            </span>
+          ) : null}
+          {model.weather?.temperature_c !== undefined ? (
+            <span className="rounded-md bg-white px-2.5 py-1 ring-1 ring-slate-200/80">
+              {model.weather.city} {model.weather.temperature_c.toFixed(0)}°C
+            </span>
+          ) : null}
+        </div>
+
+        <button
+          type="button"
+          onClick={onSelect}
+          className="inline-flex items-center gap-1.5 rounded-full bg-slate-900 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-slate-800"
+        >
+          <span>{isSelected ? "View table below" : "Open in table"}</span>
+          <ArrowDownRight className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function TripResultsBoard({
+  data,
+  queryTitle,
+  isOfflinePreview = false,
+}: {
+  data: LivePlanData;
+  queryTitle?: string;
+  isOfflinePreview?: boolean;
+}) {
+  const model = useMemo(() => extractTripBoardModel(data), [data]);
+  const defaultTab = model.days.length > 0 ? "day-0" : "flights";
+  const [activeTab, setActiveTab] = useState<string>(defaultTab);
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(data.answer);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard blocked in restricted contexts
+    }
+  };
+
+  const selectedDayIndex = activeTab.startsWith("day-")
+    ? Number(activeTab.replace("day-", ""))
+    : -1;
+
+  return (
+    <div className="animate-in fade-in slide-in-from-bottom-4 duration-300 overflow-hidden rounded-3xl border border-slate-200/90 bg-white shadow-[0_20px_60px_-28px_rgba(15,23,42,0.12)]">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-6 py-4">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-sky-700 uppercase">
+            <CalendarDays className="h-4 w-4" strokeWidth={1.75} />
+            Interactive Trip Breakdown
+            {isOfflinePreview ? (
+              <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-xs font-medium normal-case tracking-normal text-slate-500">
+                Preview
+              </span>
+            ) : null}
+          </div>
+          {queryTitle ? (
+            <p className="mt-1 truncate text-base font-semibold text-slate-900">{queryTitle}</p>
+          ) : null}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleCopy()}
+          className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-4 py-2 text-xs font-medium text-slate-700 transition-colors hover:border-slate-300 hover:text-slate-900 md:text-sm"
+        >
+          {copied ? (
+            <Fragment>
+              <Check className="h-4 w-4 text-sky-700" />
+              Copied
+            </Fragment>
+          ) : (
+            <Fragment>
+              <Copy className="h-4 w-4" />
+              Copy Full Plan
+            </Fragment>
+          )}
+        </button>
+      </div>
+
+      {/* Selector Tabs: Day 1, Day 2, ..., Flights, Stays, Weather, Total & Budget */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-white px-6 py-3.5">
+        {model.days.map((day, idx) => {
+          const shortLabel = day.label.match(/^Day\s+\d+/i)?.[0] ?? `Day ${idx + 1}`;
+          const tabKey = `day-${idx}`;
+          const active = activeTab === tabKey;
+          return (
+            <button
+              key={tabKey}
+              type="button"
+              onClick={() => setActiveTab(tabKey)}
+              className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors md:text-sm ${
+                active
+                  ? "bg-slate-900 text-white shadow-2xs"
+                  : "border border-slate-200 bg-slate-50/70 text-slate-700 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
+              }`}
+            >
+              {shortLabel}
+            </button>
+          );
+        })}
+
+        {model.days.length === 0 && model.itineraryFallbackBody ? (
+          <button
+            type="button"
+            onClick={() => setActiveTab("itinerary")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors md:text-sm ${
+              activeTab === "itinerary"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "border border-slate-200 bg-slate-50/70 text-slate-700 hover:border-sky-200 hover:text-slate-900"
+            }`}
+          >
+            <CalendarDays className="h-4 w-4" />
+            Itinerary
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("flights")}
+          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors md:text-sm ${
+            activeTab === "flights"
+              ? "bg-slate-900 text-white shadow-2xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
+          }`}
+        >
+          <Plane className="h-4 w-4" />
+          Flights
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("stays")}
+          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors md:text-sm ${
+            activeTab === "stays"
+              ? "bg-slate-900 text-white shadow-2xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
+          }`}
+        >
+          <Building2 className="h-4 w-4" />
+          Stays
+        </button>
+
+        {model.weather ? (
+          <button
+            type="button"
+            onClick={() => setActiveTab("weather")}
+            className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors md:text-sm ${
+              activeTab === "weather"
+                ? "bg-slate-900 text-white shadow-2xs"
+                : "border border-slate-200 bg-white text-slate-700 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
+            }`}
+          >
+            <CloudSun className="h-4 w-4" />
+            Weather
+          </button>
+        ) : null}
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("total")}
+          className={`inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition-colors md:text-sm ${
+            activeTab === "total"
+              ? "bg-slate-900 text-white shadow-2xs"
+              : "border border-slate-200 bg-white text-slate-700 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
+          }`}
+        >
+          <Wallet className="h-4 w-4" />
+          Total &amp; Budget
+        </button>
+      </div>
+
+      {/* Selected Panel Content */}
+      <div className="bg-slate-50/40 p-5 md:p-6">
+        {selectedDayIndex >= 0 && model.days[selectedDayIndex] ? (
+          <DayScheduleTable day={model.days[selectedDayIndex]} />
+        ) : activeTab === "itinerary" ? (
+          <div className="rounded-2xl border border-slate-200 bg-white p-5">
+            <RichText text={model.itineraryFallbackBody || data.answer} />
+          </div>
+        ) : activeTab === "flights" ? (
+          <div className="space-y-4">
+            {model.flightSectionBody ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
+                <h4 className="mb-3.5 flex items-center gap-2 text-sm font-semibold tracking-[0.06em] text-slate-900 uppercase">
+                  <Plane className="h-4 w-4 text-sky-700" />
+                  Route &amp; Flight Guidance
+                </h4>
+                <RichText text={model.flightSectionBody} />
+              </div>
+            ) : null}
+            {data.flight_results ? <FlightsView raw={data.flight_results} /> : null}
+          </div>
+        ) : activeTab === "stays" ? (
+          <div className="space-y-4">
+            {model.hotelSectionBody ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
+                <h4 className="mb-3.5 flex items-center gap-2 text-sm font-semibold tracking-[0.06em] text-slate-900 uppercase">
+                  <Building2 className="h-4 w-4 text-sky-700" />
+                  Recommended Areas &amp; Stays
+                </h4>
+                <RichText text={model.hotelSectionBody} />
+              </div>
+            ) : null}
+            {data.hotel_results ? <HotelsView raw={data.hotel_results} /> : null}
+          </div>
+        ) : activeTab === "weather" && model.weather ? (
+          <WeatherPanel weather={model.weather} />
+        ) : (
+          <div className="space-y-4">
+            {model.budgetSectionBody ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
+                <h4 className="mb-3.5 flex items-center gap-2 text-sm font-semibold tracking-[0.06em] text-slate-900 uppercase">
+                  <Wallet className="h-4 w-4 text-sky-700" />
+                  Estimated Total &amp; Budget (LKR)
+                </h4>
+                <RichText text={model.budgetSectionBody} />
+              </div>
+            ) : null}
+            {model.tipsSectionBody ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
+                <h4 className="mb-3.5 flex items-center gap-2 text-sm font-semibold tracking-[0.06em] text-slate-900 uppercase">
+                  <Lightbulb className="h-4 w-4 text-sky-700" />
+                  Practical Recommendations
+                </h4>
+                <RichText text={model.tipsSectionBody} />
+              </div>
+            ) : null}
+            {!model.budgetSectionBody && !model.tipsSectionBody ? (
+              <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
+                <RichText text={data.answer} />
+              </div>
+            ) : null}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

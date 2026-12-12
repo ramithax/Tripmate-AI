@@ -2,14 +2,12 @@ import { useEffect, useRef, useState } from 'react'
 import {
   ArrowUpRight,
   Bot,
-  Code2,
   Compass,
   Cpu,
   Database,
   FlaskConical,
   Globe,
   Layers,
-  MapPin,
   Plane,
   RotateCcw,
   Search,
@@ -19,30 +17,9 @@ import {
 import { PromptInput } from '@/components/ui/ai-chat-input'
 import { CabinToSkyFilmHero } from '@/components/ui/cabin-to-sky-film-hero'
 import { Navbar } from '@/components/ui/navbar'
-import { TravelPlanViewer } from '@/components/ui/travel-plan-viewer'
+import { ChatTripSummaryCard, TripResultsBoard } from '@/components/ui/travel-plan-viewer'
 import { smoothScrollTo } from '@/lib/smooth-scroll'
 import './App.css'
-
-const FEATURES = [
-  {
-    icon: Plane,
-    title: 'Live Flight Discovery',
-    description:
-      'Natural-language route parsing resolves cities, countries, and IATA codes to real-time flight schedules.',
-  },
-  {
-    icon: MapPin,
-    title: 'Curated Stays & Spots',
-    description:
-      'Live web research gathers neighborhood recommendations, boutique hotels, and local dining highlights.',
-  },
-  {
-    icon: Compass,
-    title: 'Day-by-Day Itineraries',
-    description:
-      'Structured multi-day plans balanced around your trip length, departure point, and travel style.',
-  },
-]
 
 const DESTINATIONS = [
   {
@@ -112,18 +89,6 @@ const ARCHITECTURE_STEPS = [
   },
 ]
 
-const TECH_STACK = [
-  'React 19',
-  'Vite',
-  'Tailwind CSS v4',
-  'TypeScript',
-  'FastAPI',
-  'LangGraph',
-  'Groq LLM',
-  'PostgreSQL',
-  'AviationStack API',
-  'Tavily Search',
-]
 
 function buildTravelPlanReply(query, meta) {
   const lower = query.toLowerCase()
@@ -195,21 +160,28 @@ function buildTravelPlanReply(query, meta) {
   const destLabel = destination ? destination.label : 'your destination'
   const routeLine = origin ? `${origin.label} → ${destLabel}` : `CMB (default origin) → ${destLabel}`
 
+  const totalDays = Math.min(Math.max(days, 1), 7)
+  const daySections = Array.from({ length: totalDays }, (_, idx) => {
+    const dayNum = idx + 1
+    if (dayNum === 1) {
+      return `Day 1: Arrival & Orientation\n- Airport arrival transfer and hotel check-in around ${destination?.stay ?? 'the city center'}\n- Easy afternoon neighborhood walk and local coffee stop\n- Sunset viewpoint and dinner (est. LKR 18,000 – LKR 28,000)`
+    }
+    if (dayNum === totalDays) {
+      return `Day ${dayNum}: Markets & Departure\n- Morning local breakfast and souvenir browse\n- Airport check-out buffer 3 hours prior to departure\n- Return transfer to airport (est. LKR 12,000 – LKR 22,000)`
+    }
+    return `Day ${dayNum}: Highlights & Local Food\n- Morning visit to key sights (${destination?.highlights ?? 'historic landmarks and waterfront'})\n- Midday neighborhood lunch at a local spot\n- Evening cultural district stroll (est. LKR 20,000 – LKR 32,000)`
+  }).join('\n\n')
+
   return {
-    summary: `Prepared a ${days}-day ${meta.effort.toLowerCase()} travel outline for ${destLabel} using ${meta.model}.`,
-    flights: `Route resolved: ${routeLine}. Live departure & arrival schedules can be queried directly via the TripMate Flight tool.`,
-    stays: destination
-      ? `Recommended base: ${destination.stay} for easy transit access and walkability (estimated ~LKR 35,000 – LKR 75,000 per night).`
-      : 'Recommended base: Central transit hub near main landmarks and airport rail links (estimated ~LKR 30,000 – LKR 65,000 per night).',
-    itinerary: destination
-      ? `Days 1–${Math.max(2, Math.ceil(days / 2))}: Arrival, neighborhood orientation, and ${destination.highlights}. Days ${Math.max(2, Math.ceil(days / 2)) + 1}–${days}: Flexible local dining, day excursions, and departure buffer (est. daily spend ~LKR 18,000 – LKR 35,000 excluding flights).`
-      : `Days 1–${days}: Balanced arrival, core landmarks, local food neighborhoods, and departure transfer (est. daily spend ~LKR 18,000 – LKR 35,000 excluding flights).`,
+    answer: `1. Trip Summary\nPrepared a ${days}-day ${meta.effort.toLowerCase()} travel outline for ${destLabel} using ${meta.model}.\n\n2. Flight Information\nRoute resolved: ${routeLine}. Live departure and arrival schedules load directly when the backend API is connected.\n\n3. Hotel Suggestions\n- **${destination?.stay ?? 'Central Transit District'}** — Ideal base with quick airport links (est. LKR 32,000 – LKR 68,000 / night)\n\n4. Day-by-Day Itinerary\n${daySections}\n\n5. Estimated Budget\n- Stays: LKR ${totalDays * 40},000 – LKR ${totalDays * 70},000\n- Daily food, transit & activities: LKR ${totalDays * 20},000 – LKR ${totalDays * 32},000`,
+    flight_results: `Route guidance: ${routeLine}. Connect the FastAPI server to fetch live Airport Schedule feeds.`,
+    hotel_results: `1. **${destination?.stay ?? 'Central Transit District'}**\nRecommended central stay near landmarks and metro/rail links (est. LKR 32,000 – LKR 68,000 per night).`,
   }
 }
 
 const API_BASE = import.meta.env.VITE_API_URL ?? ''
 
-function AssistantCard({ msg }) {
+function AssistantCard({ msg, isSelected, onSelectTrip }) {
   if (msg.error) {
     return (
       <div className="flex justify-start">
@@ -221,59 +193,27 @@ function AssistantCard({ msg }) {
     )
   }
 
-  if (msg.live) {
-    return (
-      <div className="flex justify-start">
-        <TravelPlanViewer data={msg.live} />
-      </div>
-    )
-  }
-
   return (
     <div className="flex justify-start">
-      <div className="max-w-[92%] space-y-3.5 rounded-2xl rounded-bl-sm border border-slate-200 bg-slate-50/70 p-5 text-sm text-slate-800">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-sky-700 uppercase">
-            <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} />
-            TripMate AI Itinerary
-          </div>
-          <span className="rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[10px] font-medium text-slate-500">
-            Offline preview
-          </span>
-        </div>
-        <p className="font-medium text-slate-900">{msg.plan.summary}</p>
-        <div className="grid gap-2.5 border-t border-slate-200/80 pt-3 text-xs leading-relaxed text-slate-600">
-          <div className="flex items-start gap-2.5 rounded-xl bg-white p-3 ring-1 ring-slate-200/70">
-            <span className="mt-0.5 rounded-md bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-700 ring-1 ring-sky-200/70">
-              FLIGHTS
-            </span>
-            <p>{msg.plan.flights}</p>
-          </div>
-          <div className="flex items-start gap-2.5 rounded-xl bg-white p-3 ring-1 ring-slate-200/70">
-            <span className="mt-0.5 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200/80">
-              STAYS
-            </span>
-            <p>{msg.plan.stays}</p>
-          </div>
-          <div className="flex items-start gap-2.5 rounded-xl bg-white p-3 ring-1 ring-slate-200/70">
-            <span className="mt-0.5 rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-700 ring-1 ring-slate-200/80">
-              PLAN
-            </span>
-            <p>{msg.plan.itinerary}</p>
-          </div>
-        </div>
-      </div>
+      <ChatTripSummaryCard
+        data={msg.live}
+        isOfflinePreview={Boolean(msg.isOfflinePreview)}
+        isSelected={isSelected}
+        onSelect={onSelectTrip}
+      />
     </div>
   )
 }
 
 function App() {
   const [messages, setMessages] = useState([])
+  const [selectedTripId, setSelectedTripId] = useState(null)
   const [draftPrompt, setDraftPrompt] = useState('')
   const [isThinking, setIsThinking] = useState(false)
   const [threadId, setThreadId] = useState(null)
   const [backendStatus, setBackendStatus] = useState('checking')
   const feedRef = useRef(null)
+  const boardRef = useRef(null)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -342,27 +282,49 @@ function App() {
       if (data.thread_id) {
         setThreadId(data.thread_id)
       }
+      const msgId = `a-${Date.now()}`
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: msgId,
           role: 'assistant',
+          query: trimmed || 'Suggested itinerary',
           live: data,
+          isOfflinePreview: false,
         },
       ])
+      setSelectedTripId(msgId)
     } catch {
       setBackendStatus('offline')
       const plan = buildTravelPlanReply(trimmed, meta)
+      const msgId = `a-${Date.now()}`
       setMessages((prev) => [
         ...prev,
         {
-          id: `a-${Date.now()}`,
+          id: msgId,
           role: 'assistant',
-          plan,
+          query: trimmed || 'Trip outline',
+          live: plan,
+          isOfflinePreview: true,
         },
       ])
+      setSelectedTripId(msgId)
     } finally {
       setIsThinking(false)
+    }
+  }
+
+  const tripMessages = messages.filter((m) => m.role === 'assistant' && m.live)
+  const activeTrip =
+    tripMessages.find((m) => m.id === selectedTripId) ??
+    tripMessages[tripMessages.length - 1] ??
+    null
+
+  const focusTripBoard = (msgId) => {
+    setSelectedTripId(msgId)
+    if (boardRef.current) {
+      const targetY = boardRef.current.getBoundingClientRect().top + window.scrollY - 84
+      smoothScrollTo(targetY)
     }
   }
 
@@ -419,6 +381,7 @@ function App() {
                     type="button"
                     onClick={() => {
                       setMessages([])
+                      setSelectedTripId(null)
                       setThreadId(null)
                       setIsThinking(false)
                     }}
@@ -464,27 +427,27 @@ function App() {
 
               <div
                 ref={feedRef}
-                className="flex min-h-[420px] max-h-[700px] flex-col gap-5 overflow-y-auto px-6 py-6 md:px-8"
+                className="flex min-h-[380px] max-h-[540px] flex-col gap-4 overflow-y-auto px-6 py-6 md:px-8"
               >
                 {messages.length === 0 ? (
                   <div className="my-auto flex flex-col items-center py-6 text-center">
                     <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl border border-sky-100 bg-sky-50/70 text-sky-700">
                       <Compass className="h-6 w-6" strokeWidth={1.6} />
                     </div>
-                    <h3 className="mb-2 text-xl font-semibold tracking-tight text-slate-900">
+                    <h3 className="mb-2 text-2xl font-semibold tracking-tight text-slate-900">
                       Where are you flying next?
                     </h3>
-                    <p className="mb-6 max-w-md text-sm leading-relaxed text-slate-500">
+                    <p className="mb-6 max-w-lg text-sm leading-relaxed text-slate-600 md:text-base">
                       Enter a route, number of days, or travel vibe below — or launch with one of
                       these sample itineraries.
                     </p>
-                    <div className="flex flex-wrap justify-center gap-2">
+                    <div className="flex flex-wrap justify-center gap-2.5">
                       {STARTER_PROMPTS.map((sample) => (
                         <button
                           key={sample}
                           type="button"
                           onClick={() => submitQuery(sample)}
-                          className="rounded-full border border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-medium text-slate-700 transition-all hover:-translate-y-0.5 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
+                          className="rounded-full border border-slate-200 bg-slate-50/80 px-4 py-2 text-xs font-medium text-slate-700 transition-all hover:-translate-y-0.5 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900 md:text-sm"
                         >
                           {sample}
                         </button>
@@ -495,10 +458,10 @@ function App() {
                   messages.map((msg) =>
                     msg.role === 'user' ? (
                       <div key={msg.id} className="flex justify-end">
-                        <div className="max-w-[82%] rounded-2xl rounded-br-sm bg-slate-900 px-4 py-3 text-sm text-white shadow-xs">
+                        <div className="max-w-[82%] rounded-2xl rounded-br-sm bg-slate-900 px-4.5 py-3.5 text-sm text-white shadow-xs md:text-[15px]">
                           <p className="leading-relaxed">{msg.text}</p>
                           <p
-                            className="mt-1.5 text-[10px] tracking-[0.06em] text-slate-300 uppercase"
+                            className="mt-1.5 text-[11px] tracking-[0.06em] text-slate-300 uppercase"
                             style={{ fontFamily: '"JetBrains Mono", monospace' }}
                           >
                             {msg.meta.model} · {msg.meta.effort}
@@ -509,7 +472,12 @@ function App() {
                         </div>
                       </div>
                     ) : (
-                      <AssistantCard key={msg.id} msg={msg} />
+                      <AssistantCard
+                        key={msg.id}
+                        msg={msg}
+                        isSelected={activeTrip?.id === msg.id}
+                        onSelectTrip={() => focusTripBoard(msg.id)}
+                      />
                     ),
                   )
                 )}
@@ -539,22 +507,17 @@ function App() {
               </div>
             </div>
 
-            <div className="grid gap-5 md:grid-cols-3">
-              {FEATURES.map(({ icon: FeatureIcon, title, description }) => (
-                <div
-                  key={title}
-                  className="rounded-2xl border border-slate-200/90 bg-white p-6 shadow-2xs transition-all hover:-translate-y-0.5 hover:border-slate-300 hover:shadow-md"
-                >
-                  <div className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200/80 bg-slate-50 text-sky-700">
-                    <FeatureIcon className="h-5 w-5" strokeWidth={1.6} />
-                  </div>
-                  <h3 className="mb-2 text-base font-semibold tracking-tight text-slate-900">
-                    {title}
-                  </h3>
-                  <p className="text-sm leading-relaxed text-slate-600">{description}</p>
-                </div>
-              ))}
-            </div>
+            {activeTrip ? (
+              <div ref={boardRef} className="mb-4">
+                <TripResultsBoard
+                  key={activeTrip.id}
+                  data={activeTrip.live}
+                  queryTitle={activeTrip.query}
+                  isOfflinePreview={activeTrip.isOfflinePreview}
+                />
+              </div>
+            ) : null}
+
           </div>
         </section>
 
@@ -748,23 +711,6 @@ function App() {
               ))}
             </div>
 
-            <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-6">
-              <div className="mb-4 flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-slate-600 uppercase">
-                <Code2 className="h-4 w-4 text-sky-700" strokeWidth={1.75} />
-                Technology Stack Tested
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {TECH_STACK.map((item) => (
-                  <span
-                    key={item}
-                    className="rounded-full border border-slate-200 bg-white px-3.5 py-1.5 text-xs font-medium text-slate-700 shadow-2xs"
-                    style={{ fontFamily: '"JetBrains Mono", monospace' }}
-                  >
-                    {item}
-                  </span>
-                ))}
-              </div>
-            </div>
           </div>
         </section>
       </main>
