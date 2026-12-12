@@ -14,12 +14,13 @@ OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 def get_current_weather(city: str):
 
     response = requests.get(
-        "https://api.openweathermap.org/data/3/weather",
+        "https://api.openweathermap.org/data/2.5/weather",
         params={
             "q": city,
             "appid": OPENWEATHER_API_KEY,
             "units": "metric"
-        }
+        },
+        timeout=15
     )
 
     data = response.json()
@@ -51,10 +52,13 @@ def get_forecast(city: str):
 
     response = requests.get(
         url,
-        params=params
+        params=params,
+        timeout=15
     )
 
     data = response.json()
+    if response.status_code != 200 or "list" not in data:
+        return data
 
     forecast = []
 
@@ -73,8 +77,6 @@ def get_forecast(city: str):
         "city": city,
         "forecast": forecast
     }
-
-
 
 
 if __name__ == "__main__":

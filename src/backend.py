@@ -1,10 +1,11 @@
 
-import os
-import certifi
-import uuid
-import operator
-import logging
 import asyncio
+import json
+import logging
+import operator
+import os
+import uuid
+import certifi
 
 from dotenv import load_dotenv
 from typing import TypedDict, Annotated
@@ -27,10 +28,15 @@ from langchain_core.messages import (
     SystemMessage
 )
 
-from langchain_groq import ChatGroq
-from langchain_openai import ChatOpenAI
-
-from mcp_client import  tavily_mcp_search,aviation_mcp_tools
+from airports import extract_route_iata, format_airport_list
+from llm import invoke_with_fallback
+from mcp_client import (
+    aviation_mcp_call,
+    extract_destination,
+    forecast_mcp_search,
+    tavily_mcp_search,
+    weather_mcp_search,
+)
 
 
 
@@ -52,74 +58,9 @@ def get_database_url():
     return database_url
 
 
-# LLM
+# LOGGING
 
 logger = logging.getLogger(__name__)
-
-def get_freellmapi():
-    base_url = os.getenv("FREELLMAPI_BASE_URL")
-    api_key = os.getenv("FREELLMAPI_API_KEY")
-
-    if not base_url or not api_key:
-        raise ValueError("FreeLLMAPI configuration is missing")
-
-    return ChatOpenAI(
-        model=os.getenv("FREELLMAPI_MODEL", "auto"),
-        base_url=base_url,
-        api_key=api_key,
-        temperature=0.2,
-        timeout=25,
-        max_retries=0
-    )
-
-
-def get_groq():
-    api_key = os.getenv("GROQ_API_KEY")
-
-    if not api_key:
-        raise ValueError("GROQ_API_KEY is missing")
-
-    return ChatGroq(
-        model="openai/gpt-oss-120b",
-        api_key=api_key,
-        temperature=0.2,
-        timeout=30,
-        max_retries=0
-    )
-
-
-def invoke_with_fallback(messages):
-    # Use Groq first (sub-second responses, handles long travel prompts reliably)
-    # and fall back to FreeLLMAPI with a bounded timeout if Groq fails.
-    providers = [
-        ("Groq", get_groq),
-        ("FreeLLMAPI", get_freellmapi),
-    ]
-
-    errors = []
-
-    for provider_name, provider_factory in providers:
-        try:
-            logger.info("Trying LLM provider: %s", provider_name)
-
-            llm = provider_factory()
-            response = llm.invoke(messages)
-
-            logger.info("LLM response received from: %s", provider_name)
-            return response
-
-        except Exception as error:
-            logger.warning(
-                "%s failed (%s: %s). Trying next provider.",
-                provider_name,
-                type(error).__name__,
-                error,
-            )
-            errors.append(f"{provider_name}: {type(error).__name__}: {error}")
-
-    raise RuntimeError(
-        "All LLM providers failed:\n" + "\n".join(errors)
-    )
 
 
 # TRAVEL STATE
@@ -129,6 +70,7 @@ class TravelState(TypedDict):
     user_query: str
     flight_results: str
     hotel_results: str
+    weather_results: str
     itinerary: str
     llm_calls: int
 
@@ -140,19 +82,22 @@ You are a travel flight expert.
 User Query:
 {query}
 
-Airport Information:
-{airport_data}
+Origin Airports & IATA Codes:
+{origin_airports}
 
-Airline Information:
-{airline_data}
+Destination Airports & IATA Codes:
+{destination_airports}
+
+Live Flight Schedules (Free AviationStack Schedule Feed):
+{schedule_data}
 
 Generate:
 
-1. Likely departure airport
-2. Likely arrival airport
-3. Airlines serving this route
+1. Likely departure airport (with 3-letter IATA code)
+2. Likely arrival airport (with 3-letter IATA code)
+3. Airlines serving this route (referencing live schedules where matching)
 4. Typical flight duration
-5. Estimated airfare range
+5. Estimated airfare range in LKR (mark as approximate; note live schedule API has no ticket pricing)
 6. Peak season pricing warning
 7. Booking advice
 
@@ -160,12 +105,56 @@ Return concise travel guidance.
 """
 
 
+def _unpack_mcp_payload(raw_result) -> dict:
+    text = ""
+    if isinstance(raw_result, list) and raw_result:
+        first = raw_result[0]
+        text = first.get("text", "") if isinstance(first, dict) else str(first)
+    elif isinstance(raw_result, str):
+        text = raw_result
+    try:
+        parsed = json.loads(text)
+        return parsed if isinstance(parsed, dict) else {"raw": parsed}
+    except Exception:
+        return {"raw": str(raw_result)[:1200]}
 
 
-async def _fetch_aviation_context():
-    airports = await aviation_mcp_tools("list_airports")
-    airlines = await aviation_mcp_tools("list_airlines")
-    return airports, airlines
+async def _fetch_aviation_context(origin_iata: str | None, destination_iata: str | None):
+    schedules: dict[str, object] = {}
+
+    if origin_iata:
+        dep_raw = await aviation_mcp_call(
+            "flight_arrival_departure_schedule",
+            {
+                "airport_iata_code": origin_iata,
+                "schedule_type": "departure",
+                "number_of_flights": 25,
+            },
+        )
+        dep_parsed = _unpack_mcp_payload(dep_raw)
+        dep_rows = dep_parsed.get("data") or []
+        matching_dep = (
+            [r for r in dep_rows if r.get("arrival_airport_code") == destination_iata]
+            if destination_iata
+            else []
+        )
+        schedules["departures_from_origin"] = matching_dep or dep_rows[:8]
+        schedules["matched_direct_count"] = len(matching_dep)
+
+    if destination_iata:
+        arr_raw = await aviation_mcp_call(
+            "flight_arrival_departure_schedule",
+            {
+                "airport_iata_code": destination_iata,
+                "schedule_type": "arrival",
+                "number_of_flights": 15,
+            },
+        )
+        arr_parsed = _unpack_mcp_payload(arr_raw)
+        arr_rows = arr_parsed.get("data") or []
+        schedules["arrivals_at_destination"] = arr_rows[:6]
+
+    return schedules
 
 
 # Flight Agent
@@ -175,15 +164,21 @@ def flight_agent(state: TravelState):
     query = state["user_query"]
 
     try:
-        airports, airlines = asyncio.run(_fetch_aviation_context())
+        route = extract_route_iata(query)
+        origin_iata = route.get("origin_iata")
+        destination_iata = route.get("destination_iata")
 
-        print("\nAIRPORTS:", airports)
-        print("\nAIRLINES:", airlines)
+        schedule_data = asyncio.run(
+            _fetch_aviation_context(origin_iata, destination_iata)
+        )
+
+        print("\nROUTE IATA:", origin_iata, "->", destination_iata)
 
         prompt = FLIGHT_AGENT_PROMPT.format(
             query=query,
-            airport_data=str(airports)[:3000],
-            airline_data=str(airlines)[:3000]
+            origin_airports=format_airport_list(route.get("origin_airports") or []),
+            destination_airports=format_airport_list(route.get("destination_airports") or []),
+            schedule_data=json.dumps(schedule_data, ensure_ascii=False)[:2500],
         )
 
         response = invoke_with_fallback([
@@ -232,6 +227,40 @@ def hotel_agent(state: TravelState):
     }
 
 
+# WEATHER AGENT
+
+async def _fetch_weather_context(city: str):
+    weather_data = await weather_mcp_search(city)
+    forecast_data = await forecast_mcp_search(city)
+    return weather_data, forecast_data
+
+
+def weather_agent(state: TravelState):
+    try:
+        city = extract_destination(state["user_query"])
+        weather_data, forecast_data = asyncio.run(_fetch_weather_context(city))
+        weather_results = f"""
+        Destination: {city}
+        Current Weather:
+        {weather_data}
+
+        Forecast:
+        {forecast_data}
+        """
+    except Exception as e:
+        logger.warning("Weather lookup failed (%s): %s", type(e).__name__, e)
+        weather_results = f"Weather information unavailable: {e}"
+
+    return {
+        "weather_results": weather_results,
+        "messages": [
+            AIMessage(
+                content="Weather information fetched"
+            )
+        ]
+    }
+
+
 # ITINERARY AGENT
 
 def itinerary_agent(state: TravelState):
@@ -247,6 +276,9 @@ Flight Results:
 
 Hotel Results:
 {str(state['hotel_results'])[:2500]}
+
+Weather Results:
+{str(state['weather_results'])[:2000]}
 
 Make the itinerary concise, scannable, and easy to follow without overwhelming detail.
 
@@ -295,6 +327,9 @@ Flights:
 Hotels:
 {str(state['hotel_results'])[:1500]}
 
+Weather Results:
+{str(state['weather_results'])[:2000]}
+
 Itinerary:
 {str(state['itinerary'])[:3000]}
 
@@ -303,9 +338,10 @@ Format the final answer cleanly and concisely using these sections:
 1. Trip Summary (2–3 sentences)
 2. Flight Information (brief route summary + up to 3 example flights; do not list every flight)
 3. Hotel Suggestions (3 concise picks with area and estimated nightly LKR range)
-4. Day-by-Day Itinerary (use "Day 1: ...", "Day 2: ..." subheadings with 3 short bullets per day and an estimated daily spend in LKR — do NOT put multi-line itineraries inside a Markdown table)
-5. Estimated Budget (4–5 short lines for stays, food/transport, activities, and total in LKR)
-6. Final Recommendations (3 brief practical tips)
+4. Weather information
+5. Day-by-Day Itinerary (use "Day 1: ...", "Day 2: ..." subheadings with 3 short bullets per day and an estimated daily spend in LKR — do NOT put multi-line itineraries inside a Markdown table)
+6. Estimated Budget (4–5 short lines for stays, food/transport, activities, and total in LKR)
+7. Final Recommendations (3 brief practical tips)
 
 Important:
 - Keep the entire response concise, scannable, and easy to read — avoid walls of text or overly granular time-by-time clutter.
@@ -339,12 +375,15 @@ graph = StateGraph(TravelState)
 
 graph.add_node("flight_agent", flight_agent)
 graph.add_node("hotel_agent", hotel_agent)
+graph.add_node("weather_agent", weather_agent)
 graph.add_node("itinerary_agent", itinerary_agent)
 graph.add_node("final_agent", final_agent)
 
 graph.add_edge(START, "flight_agent")
 graph.add_edge("flight_agent", "hotel_agent")
+graph.add_edge("flight_agent", "weather_agent")
 graph.add_edge("hotel_agent", "itinerary_agent")
+graph.add_edge("weather_agent", "itinerary_agent")
 graph.add_edge("itinerary_agent", "final_agent")
 graph.add_edge("final_agent", END)
 
@@ -392,6 +431,7 @@ def run_travel_agent(
             "user_query": user_input,
             "flight_results": "",
             "hotel_results": "",
+            "weather_results": "",
             "itinerary": "",
             "llm_calls": 0
         },
@@ -405,6 +445,7 @@ def run_travel_agent(
         "answer": final_answer,
         "flight_results": results.get("flight_results", ""),
         "hotel_results": results.get("hotel_results", ""),
+        "weather_results": results.get("weather_results", ""),
         "itinerary": results.get("itinerary", ""),
         "llm_calls": results.get("llm_calls", 0)
     }
