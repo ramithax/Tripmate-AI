@@ -36,7 +36,7 @@ def get_current_weather(city: str):
         "wind_speed": data["wind"]["speed"]
     }
 
-    @mcp.tool()
+@mcp.tool()
 def get_forecast(city: str):
 
     url = (
