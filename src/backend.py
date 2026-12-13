@@ -8,7 +8,7 @@ import uuid
 import certifi
 
 from dotenv import load_dotenv
-from typing import TypedDict, Annotated
+from typing import TypedDict, Annotated,Any
 
 load_dotenv()
 
@@ -65,15 +65,30 @@ logger = logging.getLogger(__name__)
 
 # TRAVEL STATE
 
-class TravelState(TypedDict):
+class TravelState(TypedDict, total= False):
     messages: Annotated[list[AnyMessage], operator.add]
     user_query: str
+
+    #Supervisor + guardrails
+    guardrail_allowed: bool
+    guardrail_reasins: str
+    selected_agent: list[str]
+    trip_constraints: dict[str,Any]
+    supervisor_reasoning: str
+
     flight_results: str
     hotel_results: str
     weather_results: str
     itinerary: str
-    llm_calls: int
 
+    #Budget + HITL
+    budget_results: str
+    approval_request: str
+    approved: bool
+    human_feedback: str
+    final_response: str
+
+    llm_calls: int
 
 # Flight Tool Router Prompt
 FLIGHT_AGENT_PROMPT = """
