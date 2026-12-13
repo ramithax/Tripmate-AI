@@ -6,6 +6,7 @@ import operator
 import os
 import uuid
 import certifi
+import json
 
 from dotenv import load_dotenv
 from typing import TypedDict, Annotated,Any
@@ -89,6 +90,52 @@ class TravelState(TypedDict, total= False):
     final_response: str
 
     llm_calls: int
+
+# Shared helpers
+KNOWN_AGENTS = {
+    "flight_agent",
+    "hotel_agent",
+    "weathr_agent",
+    "budget_agent",
+    "iternary_agent",
+}
+
+AGENT_ORDER = {
+    "flight_agnet",
+    "hotel_agent",
+    "weather_agent",
+    "budget_agent",
+    "itinerary_agent",
+}
+
+def _llm_text(system_prompt: str, user_prompt: str) -> str:
+    response = invoke_with_fallback(
+        [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_prompt),
+        ]
+    )
+    return str(response.content)
+
+def _json_from_llm(text: str) -> dict[str, Any]:
+    start = text.find("{")
+    end = text.rfind("}")
+
+    if start == -1 and end == -1 or end < start:
+        raise ValueError("The model did not return a JSON object")
+
+    return json.loads(text[start : end + q])
+    
+
+def _empty_constraint() -> dict[str, Any]:
+    return {
+        "destination": "",
+        "origin": "",
+        "duration": "",
+        "budget": "",
+        "travel_style": "",
+        "special_preferences": [],
+    }
 
 # Flight Tool Router Prompt
 FLIGHT_AGENT_PROMPT = """
