@@ -580,13 +580,13 @@ User Query:
 {state['user_query']}
 
 Flight Results:
-{str(state['flight_results'])[:2000]}
+{str(state.get('flight_results', ''))[:1100]}
 
 Hotel Results:
-{str(state['hotel_results'])[:2500]}
+{str(state.get('hotel_results', ''))[:1100]}
 
 Weather Results:
-{str(state['weather_results'])[:2000]}
+{str(state.get('weather_results', ''))[:700]}
 
 Make the itinerary concise, scannable, and easy to follow without overwhelming detail.
 

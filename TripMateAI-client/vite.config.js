@@ -20,7 +20,7 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     allowedHosts: [
-      'shoot-tide-mat-occasions.trycloudflare.com',
+      'suggesting-cursor-suburban-pioneer.trycloudflare.com',
     ],
     proxy: {
       '/api': {
