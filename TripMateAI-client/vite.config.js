@@ -1,3 +1,4 @@
+
 import path from 'path'
 import { fileURLToPath } from 'url'
 import react from '@vitejs/plugin-react'
@@ -6,10 +7,8 @@ import tailwindcss from '@tailwindcss/vite'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-// https://vite.dev/config/
 export default defineConfig({
   devtools: {
-    // Remove this `apply` property to enable devtools for build as well
     apply: 'serve',
   },
   plugins: [react(), tailwindcss()],
@@ -19,6 +18,10 @@ export default defineConfig({
     },
   },
   server: {
+    host: '0.0.0.0',
+    allowedHosts: [
+      'shoot-tide-mat-occasions.trycloudflare.com',
+    ],
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8000',

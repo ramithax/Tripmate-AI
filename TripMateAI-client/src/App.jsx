@@ -91,7 +91,14 @@ const ARCHITECTURE_STEPS = [
 
 
 function buildTravelPlanReply(query, meta) {
-  const lower = query.toLowerCase()
+  const lower = query.toLowerCase().trim()
+  if (/^(hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank you|who are you|what can you do)\b/.test(lower)) {
+    return {
+      mode: 'conversation',
+      answer:
+        "Hello! I'm TripMate AI. I can chat through travel ideas, answer destination questions, or organize flights, stays, weather, and a day-by-day itinerary. Share where you'd like to travel and for how many days whenever you're ready.",
+    }
+  }
   const daysMatch = query.match(/(\d+)\s*-?\s*day/i)
   const days = daysMatch ? Number(daysMatch[1]) : 5
 
@@ -164,18 +171,19 @@ function buildTravelPlanReply(query, meta) {
   const daySections = Array.from({ length: totalDays }, (_, idx) => {
     const dayNum = idx + 1
     if (dayNum === 1) {
-      return `Day 1: Arrival & Orientation\n- Airport arrival transfer and hotel check-in around ${destination?.stay ?? 'the city center'}\n- Easy afternoon neighborhood walk and local coffee stop\n- Sunset viewpoint and dinner (est. LKR 18,000 – LKR 28,000)`
+      return `Day 1: Arrival & Orientation\n- Airport arrival transfer and hotel check-in around ${destination?.stay ?? 'the city center'}\n- Easy afternoon neighborhood walk and local coffee stop\n- Sunset viewpoint and dinner nearby`
     }
     if (dayNum === totalDays) {
-      return `Day ${dayNum}: Markets & Departure\n- Morning local breakfast and souvenir browse\n- Airport check-out buffer 3 hours prior to departure\n- Return transfer to airport (est. LKR 12,000 – LKR 22,000)`
+      return `Day ${dayNum}: Markets & Departure\n- Morning local breakfast and souvenir browse\n- Airport check-out buffer 3 hours prior to departure\n- Return transfer to airport`
     }
-    return `Day ${dayNum}: Highlights & Local Food\n- Morning visit to key sights (${destination?.highlights ?? 'historic landmarks and waterfront'})\n- Midday neighborhood lunch at a local spot\n- Evening cultural district stroll (est. LKR 20,000 – LKR 32,000)`
+    return `Day ${dayNum}: Highlights & Local Food\n- Morning visit to key sights (${destination?.highlights ?? 'historic landmarks and waterfront'})\n- Midday neighborhood lunch at a local spot\n- Evening cultural district stroll`
   }).join('\n\n')
 
   return {
-    answer: `1. Trip Summary\nPrepared a ${days}-day ${meta.effort.toLowerCase()} travel outline for ${destLabel} using ${meta.model}.\n\n2. Flight Information\nRoute resolved: ${routeLine}. Live departure and arrival schedules load directly when the backend API is connected.\n\n3. Hotel Suggestions\n- **${destination?.stay ?? 'Central Transit District'}** — Ideal base with quick airport links (est. LKR 32,000 – LKR 68,000 / night)\n\n4. Day-by-Day Itinerary\n${daySections}\n\n5. Estimated Budget\n- Stays: LKR ${totalDays * 40},000 – LKR ${totalDays * 70},000\n- Daily food, transit & activities: LKR ${totalDays * 20},000 – LKR ${totalDays * 32},000`,
+    mode: 'trip_plan',
+    answer: `1. Trip Summary\nPrepared a ${days}-day ${meta.effort.toLowerCase()} travel outline for ${destLabel} using ${meta.model}.\n\n2. Flight Information\nRoute resolved: ${routeLine}. Live departure and arrival schedules load directly when the backend API is connected.\n\n3. Hotel Suggestions\n- **${destination?.stay ?? 'Central Transit District'}** — Ideal base with quick airport and transit links.\n\n4. Day-by-Day Itinerary\n${daySections}\n\n5. Final Recommendations\n- Use local metro or transit cards for quick airport and city hops\n- Confirm live booking availability directly with airlines and stays before checkout`,
     flight_results: `Route guidance: ${routeLine}. Connect the FastAPI server to fetch live Airport Schedule feeds.`,
-    hotel_results: `1. **${destination?.stay ?? 'Central Transit District'}**\nRecommended central stay near landmarks and metro/rail links (est. LKR 32,000 – LKR 68,000 per night).`,
+    hotel_results: `1. **${destination?.stay ?? 'Central Transit District'}**\nRecommended central stay near landmarks and metro/rail links.`,
   }
 }
 
@@ -210,6 +218,7 @@ function App() {
   const [selectedTripId, setSelectedTripId] = useState(null)
   const [draftPrompt, setDraftPrompt] = useState('')
   const [isThinking, setIsThinking] = useState(false)
+  const [isResuming, setIsResuming] = useState(false)
   const [threadId, setThreadId] = useState(null)
   const [backendStatus, setBackendStatus] = useState('checking')
   const feedRef = useRef(null)
@@ -293,7 +302,9 @@ function App() {
           isOfflinePreview: false,
         },
       ])
-      setSelectedTripId(msgId)
+      if (data.guardrail_allowed !== false && data.mode !== 'conversation') {
+        setSelectedTripId(msgId)
+      }
     } catch {
       setBackendStatus('offline')
       const plan = buildTravelPlanReply(trimmed, meta)
@@ -308,13 +319,62 @@ function App() {
           isOfflinePreview: true,
         },
       ])
-      setSelectedTripId(msgId)
+      if (plan.mode !== 'conversation') {
+        setSelectedTripId(msgId)
+      }
     } finally {
       setIsThinking(false)
     }
   }
 
-  const tripMessages = messages.filter((m) => m.role === 'assistant' && m.live)
+  const handleReviewDecision = async (msgId, targetThreadId, approved, feedback = '') => {
+    if (!targetThreadId || isResuming) return
+    setIsResuming(true)
+    try {
+      const response = await fetch(`${API_BASE}/api/chat/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thread_id: targetThreadId,
+          approved,
+          feedback,
+        }),
+      })
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}))
+        const detail = errData?.detail || `Approval failed with HTTP ${response.status}`
+        setMessages((prev) => [
+          ...prev,
+          { id: `a-${Date.now()}`, role: 'assistant', error: detail },
+        ])
+        return
+      }
+      const finalized = await response.json()
+      setMessages((prev) =>
+        prev.map((item) => (item.id === msgId ? { ...item, live: finalized } : item)),
+      )
+      setSelectedTripId(msgId)
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          error: 'Could not reach the backend to submit your approval.',
+        },
+      ])
+    } finally {
+      setIsResuming(false)
+    }
+  }
+
+  const tripMessages = messages.filter(
+    (m) =>
+      m.role === 'assistant' &&
+      m.live &&
+      m.live.guardrail_allowed !== false &&
+      m.live.mode !== 'conversation',
+  )
   const activeTrip =
     tripMessages.find((m) => m.id === selectedTripId) ??
     tripMessages[tripMessages.length - 1] ??
@@ -510,10 +570,19 @@ function App() {
             {activeTrip ? (
               <div ref={boardRef} className="mb-4">
                 <TripResultsBoard
-                  key={activeTrip.id}
+                  key={`${activeTrip.id}-${activeTrip.live?.requires_approval ? 'draft' : 'final'}`}
                   data={activeTrip.live}
                   queryTitle={activeTrip.query}
                   isOfflinePreview={activeTrip.isOfflinePreview}
+                  isSubmittingDecision={isResuming}
+                  onReviewDecision={(approved, feedback) =>
+                    handleReviewDecision(
+                      activeTrip.id,
+                      activeTrip.live?.thread_id || threadId,
+                      approved,
+                      feedback,
+                    )
+                  }
                 />
               </div>
             ) : null}
