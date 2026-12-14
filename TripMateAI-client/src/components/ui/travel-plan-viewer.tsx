@@ -22,6 +22,7 @@ import {
 
 export interface LivePlanData {
   thread_id?: string;
+  mode?: "conversation" | "trip_plan" | "guardrail";
   answer: string;
   requires_approval?: boolean;
   approval_request?: string;
@@ -347,7 +348,7 @@ function splitDayBlocksWithRemainder(body: string): {
 
   const dayRegex = /^(?:#{1,4}\s*|[-*•]\s*)?(?:\*\*)?(Day\s+\d+(?:\s*[:\-–—].*)?)(?:\*\*)?\s*$/i;
   const nonDayHeadingRegex =
-    /^(?:#{1,4}\s*|\*\*)?(?:Estimated\s+(?:Budget|Total|Daily\s+(?:Expense|Budget))|Total\s+(?:Estimated\s+)?(?:Budget|Cost|Trip\s+Cost|Expense)|Budget\s+(?:Breakdown|Summary)|Final\s+Recommendations?|Practical\s+(?:Recommendations?|Tips)|Key\s+Local\s+Transport|Top\s+Recommended\s+Hotels?)\b/i;
+    /^(?:#{1,4}\s*|\*\*)?(?:Estimated\s+(?:Budget|Total|Daily\s+(?:Expense|Budget))|Total\s+(?:Estimated\s+)?(?:Budget|Cost|Trip\s+Cost|Expense)|Budget\s+(?:Breakdown|Summary)|Value\s+&?\s*Travel|Final\s+Recommendations?|Practical\s+(?:Recommendations?|Tips)|Key\s+Local\s+Transport|Top\s+Recommended\s+Hotels?)\b/i;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -394,7 +395,7 @@ function extractTripBoardModel(data: LivePlanData) {
   const flightSec = findSection(["flight"]);
   const hotelSec = findSection(["hotel", "stay", "accommodat"]);
   const itinerarySec = findSection(["itinerary", "day-by-day", "schedule"]);
-  const budgetSec = findSection(["budget", "cost", "expense", "total"]);
+  const budgetSec = findSection(["value", "logistics", "budget", "cost", "expense", "total"]);
   const tipsSec = findSection(["recommend", "tip", "advice"]);
 
   let parsedDays = itinerarySec
@@ -1142,7 +1143,7 @@ export function ChatTripSummaryCard({
 }) {
   const model = useMemo(() => extractTripBoardModel(data), [data]);
 
-  if (data.guardrail_allowed === false) {
+  if (data.guardrail_allowed === false || data.mode === "guardrail") {
     return (
       <div className="w-full max-w-[92%] space-y-2.5 rounded-2xl rounded-bl-sm border border-amber-200 bg-amber-50/70 p-5 text-sm text-amber-950">
         <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-amber-800 uppercase">
@@ -1152,6 +1153,25 @@ export function ChatTripSummaryCard({
         <p className="text-sm leading-relaxed text-amber-900">
           {data.guardrail_reason || data.answer}
         </p>
+      </div>
+    );
+  }
+
+  if (data.mode === "conversation") {
+    return (
+      <div className="w-full max-w-[90%] space-y-2 rounded-2xl rounded-bl-sm border border-slate-200 bg-white p-5 text-sm shadow-2xs">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-semibold tracking-[0.12em] text-sky-700 uppercase">
+            <Sparkles className="h-4 w-4" strokeWidth={1.75} />
+            TripMate Assistant
+          </div>
+          {isOfflinePreview ? (
+            <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] font-medium text-slate-500">
+              Offline preview
+            </span>
+          ) : null}
+        </div>
+        <RichText text={data.answer} />
       </div>
     );
   }
@@ -1225,7 +1245,7 @@ export function ChatTripSummaryCard({
           ) : null}
           {data.budget_results ? (
             <span className="rounded-md bg-white px-2.5 py-1 ring-1 ring-slate-200/80">
-              Budget
+              Tips
             </span>
           ) : null}
           {model.weather?.temperature_c !== undefined ? (
@@ -1410,7 +1430,7 @@ export function TripResultsBoard({
                 type="text"
                 value={revisionFeedback}
                 onChange={(e) => setRevisionFeedback(e.target.value)}
-                placeholder="Tell TripMate what to adjust (e.g. lower hotel budget, add desert safari on Day 2)..."
+                placeholder="Tell TripMate what to adjust (e.g. stay closer to Marina, add a desert safari on Day 2)..."
                 className="flex-1 rounded-full border border-amber-300 bg-white px-4 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none"
               />
               <button
@@ -1428,7 +1448,7 @@ export function TripResultsBoard({
         </div>
       ) : null}
 
-      {/* Selector Tabs: Day 1, Day 2, ..., Flights, Stays, Weather, Total & Budget */}
+      {/* Selector Tabs: Day 1, Day 2, ..., Flights, Stays, Weather, Tips & Notes */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-white px-6 py-3.5">
         {model.days.map((day, idx) => {
           const shortLabel = day.label.match(/^Day\s+\d+/i)?.[0] ?? `Day ${idx + 1}`;
@@ -1515,8 +1535,8 @@ export function TripResultsBoard({
               : "border border-slate-200 bg-white text-slate-700 hover:border-sky-200 hover:bg-sky-50/50 hover:text-slate-900"
           }`}
         >
-          <Wallet className="h-4 w-4" />
-          Total &amp; Budget
+          <Lightbulb className="h-4 w-4" />
+          Tips &amp; Logistics
         </button>
       </div>
 
@@ -1561,8 +1581,8 @@ export function TripResultsBoard({
             {model.budgetSectionBody ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
                 <h4 className="mb-3.5 flex items-center gap-2 text-sm font-semibold tracking-[0.06em] text-slate-900 uppercase">
-                  <Wallet className="h-4 w-4 text-sky-700" />
-                  Estimated Total &amp; Budget (LKR)
+                  <Lightbulb className="h-4 w-4 text-sky-700" />
+                  Value &amp; Travel Logistics
                 </h4>
                 <RichText text={model.budgetSectionBody} />
               </div>
@@ -1570,8 +1590,8 @@ export function TripResultsBoard({
             {data.budget_results ? (
               <div className="rounded-2xl border border-slate-200 bg-white p-5 md:p-6">
                 <h4 className="mb-3.5 flex items-center gap-2 text-sm font-semibold tracking-[0.06em] text-slate-900 uppercase">
-                  <Wallet className="h-4 w-4 text-sky-700" />
-                  Budget Agent Feasibility &amp; Breakdown
+                  <Lightbulb className="h-4 w-4 text-sky-700" />
+                  Transit &amp; Planning Notes
                 </h4>
                 <RichText text={data.budget_results} />
               </div>

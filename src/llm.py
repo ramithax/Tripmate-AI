@@ -22,7 +22,7 @@ def get_freellmapi():
         base_url=base_url,
         api_key=api_key,
         temperature=0.2,
-        timeout=25,
+        timeout=40,
         max_retries=0,
     )
 
