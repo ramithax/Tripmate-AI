@@ -210,6 +210,7 @@ function App() {
   const [selectedTripId, setSelectedTripId] = useState(null)
   const [draftPrompt, setDraftPrompt] = useState('')
   const [isThinking, setIsThinking] = useState(false)
+  const [isResuming, setIsResuming] = useState(false)
   const [threadId, setThreadId] = useState(null)
   const [backendStatus, setBackendStatus] = useState('checking')
   const feedRef = useRef(null)
@@ -293,7 +294,9 @@ function App() {
           isOfflinePreview: false,
         },
       ])
-      setSelectedTripId(msgId)
+      if (data.guardrail_allowed !== false) {
+        setSelectedTripId(msgId)
+      }
     } catch {
       setBackendStatus('offline')
       const plan = buildTravelPlanReply(trimmed, meta)
@@ -314,7 +317,50 @@ function App() {
     }
   }
 
-  const tripMessages = messages.filter((m) => m.role === 'assistant' && m.live)
+  const handleReviewDecision = async (msgId, targetThreadId, approved, feedback = '') => {
+    if (!targetThreadId || isResuming) return
+    setIsResuming(true)
+    try {
+      const response = await fetch(`${API_BASE}/api/chat/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thread_id: targetThreadId,
+          approved,
+          feedback,
+        }),
+      })
+      if (!response.ok) {
+        const errData = await response.json().catch(() => ({}))
+        const detail = errData?.detail || `Approval failed with HTTP ${response.status}`
+        setMessages((prev) => [
+          ...prev,
+          { id: `a-${Date.now()}`, role: 'assistant', error: detail },
+        ])
+        return
+      }
+      const finalized = await response.json()
+      setMessages((prev) =>
+        prev.map((item) => (item.id === msgId ? { ...item, live: finalized } : item)),
+      )
+      setSelectedTripId(msgId)
+    } catch {
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: `a-${Date.now()}`,
+          role: 'assistant',
+          error: 'Could not reach the backend to submit your approval.',
+        },
+      ])
+    } finally {
+      setIsResuming(false)
+    }
+  }
+
+  const tripMessages = messages.filter(
+    (m) => m.role === 'assistant' && m.live && m.live.guardrail_allowed !== false,
+  )
   const activeTrip =
     tripMessages.find((m) => m.id === selectedTripId) ??
     tripMessages[tripMessages.length - 1] ??
@@ -510,10 +556,19 @@ function App() {
             {activeTrip ? (
               <div ref={boardRef} className="mb-4">
                 <TripResultsBoard
-                  key={activeTrip.id}
+                  key={`${activeTrip.id}-${activeTrip.live?.requires_approval ? 'draft' : 'final'}`}
                   data={activeTrip.live}
                   queryTitle={activeTrip.query}
                   isOfflinePreview={activeTrip.isOfflinePreview}
+                  isSubmittingDecision={isResuming}
+                  onReviewDecision={(approved, feedback) =>
+                    handleReviewDecision(
+                      activeTrip.id,
+                      activeTrip.live?.thread_id || threadId,
+                      approved,
+                      feedback,
+                    )
+                  }
                 />
               </div>
             ) : null}

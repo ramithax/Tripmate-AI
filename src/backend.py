@@ -6,10 +6,9 @@ import operator
 import os
 import uuid
 import certifi
-import json
 
 from dotenv import load_dotenv
-from typing import TypedDict, Annotated,Any
+from typing import TypedDict, Annotated, Any
 
 load_dotenv()
 
@@ -71,11 +70,11 @@ class TravelState(TypedDict, total= False):
     messages: Annotated[list[AnyMessage], operator.add]
     user_query: str
 
-    #Supervisor + guardrails
+    # Supervisor + guardrails
     guardrail_allowed: bool
-    guardrail_reasins: str
-    selected_agent: list[str]
-    trip_constraints: dict[str,Any]
+    guardrail_reason: str
+    selected_agents: list[str]
+    trip_constraints: dict[str, Any]
     supervisor_reasoning: str
 
     flight_results: str
@@ -96,18 +95,19 @@ class TravelState(TypedDict, total= False):
 KNOWN_AGENTS = {
     "flight_agent",
     "hotel_agent",
-    "weathr_agent",
-    "budget_agent",
-    "iternary_agent",
-}
-
-AGENT_ORDER = {
-    "flight_agnet",
-    "hotel_agent",
     "weather_agent",
     "budget_agent",
     "itinerary_agent",
 }
+
+AGENT_ORDER = [
+    "flight_agent",
+    "hotel_agent",
+    "weather_agent",
+    "budget_agent",
+    "itinerary_agent",
+]
+
 
 def _llm_text(system_prompt: str, user_prompt: str) -> str:
     response = invoke_with_fallback(
@@ -118,17 +118,18 @@ def _llm_text(system_prompt: str, user_prompt: str) -> str:
     )
     return str(response.content)
 
+
 def _json_from_llm(text: str) -> dict[str, Any]:
     start = text.find("{")
     end = text.rfind("}")
 
-    if start == -1 and end == -1 or end < start:
+    if start == -1 or end == -1 or end < start:
         raise ValueError("The model did not return a JSON object")
 
-    return json.loads(text[start : end + q])
-    
+    return json.loads(text[start : end + 1])
 
-def _empty_constraint() -> dict[str, Any]:
+
+def _empty_constraints() -> dict[str, Any]:
     return {
         "destination": "",
         "origin": "",
@@ -419,9 +420,10 @@ def hotel_agent(state: TravelState):
     )
 
     try:
-        hotel_results = asyncio.run(
+        raw_hotel_results = asyncio.run(
             tavily_mcp_search(query)
         )
+        hotel_results = str(raw_hotel_results)[:2500]
 
     except Exception as exc:
         print(
@@ -488,6 +490,7 @@ def weather_agent(state: TravelState):
 def budget_agent(state: TravelState):
     prompt = f"""
 Analyze whether this trip is realistic for the user's budget.
+Present all estimated costs and budget ranges in Sri Lankan Rupees (LKR).
 
 User Query:
 {state['user_query']}
@@ -496,19 +499,16 @@ Trip Constraints:
 {state.get('trip_constraints', {})}
 
 Flight Results:
-{state.get('flight_results', '')}
+{str(state.get('flight_results', ''))[:1800]}
 
 Hotel Results:
-{state.get('hotel_results', '')}
+{str(state.get('hotel_results', ''))[:2000]}
 
 Weather Results:
-{state.get('weather_results', '')}
-
-Budget Results:
-{state.get('budget_results', '')}
+{str(state.get('weather_results', ''))[:1200]}
 
 Return:
-1. Estimated cost categories
+1. Estimated cost categories (in LKR)
 2. Budget risk areas
 3. Money-saving suggestions
 4. Overall feasibility
@@ -518,7 +518,9 @@ If exact live prices are unavailable, clearly label estimates as approximate.
 
     response = invoke_with_fallback(
         [
-            SystemMessage(content="You are a practical travel budget analyst."),
+            SystemMessage(
+                content="You are a practical travel budget analyst. Report cost estimates in Sri Lankan Rupees (LKR)."
+            ),
             HumanMessage(content=prompt),
         ]
     )
@@ -589,11 +591,15 @@ Formatting & Currency rules:
 # Human-in-the-Loop approval
 def human_approval_agent(state: TravelState):
     # Do not wrap interrupt() in try/except. LangGraph uses it to pause execution.
+    approval_msg = state.get("approval_request") or (
+        "Please review the generated draft itinerary. Approve it to create the "
+        "final polished plan, or provide feedback for revision."
+    )
     review = interrupt(
         {
             "question": "Do you approve this itinerary?",
             "draft_itinerary": state.get("itinerary", ""),
-            "approval_request": state.get("approval_request", ""),
+            "approval_request": approval_msg,
             "selected_agents": state.get("selected_agents", []),
             "supervisor_reasoning": state.get("supervisor_reasoning", ""),
             "expected_response": {
@@ -603,8 +609,15 @@ def human_approval_agent(state: TravelState):
         }
     )
 
-    approved = bool(review.get("approved", False))
-    human_feedback = str(review.get("feedback", "")).strip()
+    if isinstance(review, dict):
+        approved = bool(review.get("approved", False))
+        human_feedback = str(review.get("feedback", "")).strip()
+    elif isinstance(review, bool):
+        approved = review
+        human_feedback = ""
+    else:
+        approved = str(review).strip().lower() in {"true", "yes", "approve", "approved", "1"}
+        human_feedback = "" if approved else str(review).strip()
 
     return {
         "approved": approved,
@@ -638,41 +651,43 @@ Supervisor Constraints:
 {state.get('trip_constraints', {})}
 
 Flights:
-{state.get('flight_results', '')}
+{str(state.get('flight_results', ''))[:1800]}
 
 Hotels:
-{state.get('hotel_results', '')}
+{str(state.get('hotel_results', ''))[:1500]}
 
 Weather:
-{state.get('weather_results', '')}
+{str(state.get('weather_results', ''))[:1200]}
 
 Budget Analysis:
-{state.get('budget_results', '')}
+{str(state.get('budget_results', ''))[:1500]}
 
 Draft Itinerary:
-{state.get('itinerary', '')}
+{str(state.get('itinerary', ''))[:2800]}
 
-Format the final answer beautifully using these sections:
+Format the final answer cleanly and concisely using these sections:
 1. Trip Summary
 2. Flight Information
 3. Hotel Suggestions
 4. Weather Information
-5. Day-by-Day Itinerary
-6. Estimated Budget
+5. Day-by-Day Itinerary (use "Day 1: ...", "Day 2: ..." subheadings with 3–4 short bullets per day)
+6. Estimated Budget (in Sri Lankan Rupees, LKR)
 7. Final Recommendations
 
 Important:
-- Be clear and practical.
+- Keep every section clear, scannable, and free of HTML tags like <br>.
+- Present ALL estimated costs and budgets in Sri Lankan Rupees (LKR).
 - Mention that live flight APIs may not provide ticket prices when pricing is unavailable.
-- Include weather-based travel advice.
-- Keep the response useful for real travel planning.
 - Incorporate the human feedback when revision was requested.
 """
 
     response = invoke_with_fallback(
         [
             SystemMessage(
-                content="You are a professional AI travel booking assistant."
+                content=(
+                    "You are a concise, professional AI travel booking assistant. "
+                    "Never use HTML tags like <br>, and report all budgets and cost estimates in LKR."
+                )
             ),
             HumanMessage(content=final_prompt),
         ]
